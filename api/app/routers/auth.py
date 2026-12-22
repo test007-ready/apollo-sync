@@ -21,11 +21,11 @@ from fastapi import APIRouter, Depends, Request, Response
 from app.core.audit import client_ip
 from app.core.errors import ApiError, ErrorCode
 from app.core.security import (b64e, hash_password, hash_token, new_id, normalize_code, password_policy,
-                               recovery_codes, totp_valid, new_totp_secret, verify_password)
+                               read_cookie, recovery_codes, totp_valid, new_totp_secret, verify_password)
 from app.deps import (PROFILE_ANON_ORIGIN, PROFILE_SESSION_CSRF, PROFILE_SESSION_READ, anonymous_mutation,
                       identity, profile, read_body, services_of)
 from app.schemas.auth import (GenericAck, LoginOut, LoginRequest, MeOut, PasswordChangeRequest, PasswordResetRequest,
-                              RefreshRequest,
+                              RefreshOut, RefreshRequest,
                               RequestAccessOut, RequestAccessRequest, SessionOut, TotpEnrollRequest,
                               TotpVerifyRequest, VerifyEmailRequest)
 from app.schemas.common import EMAIL_PATTERN
@@ -104,10 +104,10 @@ async def login(request: Request, response: Response, body: LoginRequest) -> Log
                     expires_at=minted["expires_at"], mfa_required=False)
 
 
-@router.post("/refresh", response_model=GenericAck, status_code=200,
+@router.post("/refresh", response_model=RefreshOut, status_code=200,
              openapi_extra=profile(PROFILE_SESSION_CSRF))
 async def refresh(request: Request, body: RefreshRequest, response: Response,
-                  principal: Any = Depends(identity)) -> GenericAck:
+                  principal: Any = Depends(identity)) -> RefreshOut:
     svc = services_of(request)
     raw_refresh = svc.tenancy.read_refresh_cookie(request)
     try:
@@ -133,7 +133,8 @@ async def refresh(request: Request, body: RefreshRequest, response: Response,
     _emit_cookies(response, svc, minted)
     await _audit(request, action="auth.refresh", outcome="ok", actor=principal.user_id, org8=org8,
                  meta={"family": minted["family"]})
-    return GenericAck(ok=True, message="Session renewed.")
+    return RefreshOut(ok=True, message="Session renewed.", csrf=minted["csrf"],
+                      expires_at=int(minted["expires_at"]))
 
 
 @router.post("/logout", response_model=GenericAck, status_code=200,
@@ -159,6 +160,7 @@ async def me(request: Request, principal: Any = Depends(identity)) -> MeOut:
     svc = services_of(request)
     memberships = await svc.control.memberships(principal.user_id)
     org = principal.org or {}
+    csrf = read_cookie(request.headers.get("cookie"), svc.settings.COOKIE_CSRF).value or ""
     return MeOut(user_id=principal.user_id, email=str(principal.user.get("email", "")),
                  display_name=str(principal.user.get("display_name", "")),
                  status=str(principal.user.get("status", "")), control_role=principal.control_role,
@@ -166,7 +168,7 @@ async def me(request: Request, principal: Any = Depends(identity)) -> MeOut:
                  mfa=bool(principal.user.get("totp_verified_at")), mfa_pending=principal.mfa_pending,
                  memberships=[{"org_id": str(m.get("org_id")), "org8": str(m.get("org8") or ""),
                                "role": str(m.get("role")), "status": str(m.get("status"))} for m in memberships],
-                 csrf_hint_length=22)
+                 csrf_hint_length=22, csrf=csrf)
 
 
 @router.get("/sessions", response_model=list[SessionOut], openapi_extra=profile(PROFILE_SESSION_READ))

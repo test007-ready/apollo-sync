@@ -85,6 +85,20 @@ class MeOut(Strict):
     mfa_pending: bool
     memberships: list[dict[str, str]]
     csrf_hint_length: int = 22
+    csrf: str = Field(default="", description="Mirror of the CSRF cookie value; header must repeat it.")
+
+
+class RefreshOut(Strict):
+    """A rotation re-mints the access token, so the CSRF value it is derived from changes with it.
+
+    Every cookie this service sets is HttpOnly, which leaves the response body as the only place a
+    client can learn the new value; without it the next mutation after a silent refresh fails CSRF.
+    """
+
+    ok: bool = True
+    message: str
+    csrf: str = Field(description="Mirror of the rotated CSRF cookie value; header must repeat it.")
+    expires_at: int
 
 
 class LoginOut(Strict):

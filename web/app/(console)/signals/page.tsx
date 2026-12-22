@@ -1,363 +1,443 @@
 'use client';
 
-import { useMemo, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { ColumnDef } from '@tanstack/react-table';
-import { Plus, Radar } from 'lucide-react';
-import { z } from 'zod';
-import { useForm } from 'react-hook-form';
-import { zodResolver } from '@hookform/resolvers/zod';
-import type { KalkiStreamEvent, SignalRule } from '../../../types/api';
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { clsx } from 'clsx';
+import { Plus, Radio, RefreshCw, Trash2 } from 'lucide-react';
 import { api } from '../../../lib/api';
-import { ago, clock, dayMonth, num } from '../../../lib/format';
-import { useKalkiSse } from '../../../hooks/use-kalki-sse';
 import { usePermission } from '../../../hooks/use-permission';
-import { ActionButton } from '../../../components/action-button';
-import { KalkiTable } from '../../../components/kalki-table';
+import { useRunner } from '../../../hooks/use-runner';
 import { PageHeader, Panel } from '../../../components/page-header';
-import { EmptyState, MissingRead } from '../../../components/empty-state';
+import { SignalFeed } from '../../../components/signal-feed';
 import { StatusPill } from '../../../components/status-pill';
 import { Button } from '../../../components/ui/button';
-import { Field, Select, TextInput, Toggle } from '../../../components/ui/field';
-import { Modal } from '../../../components/ui/dialog';
+import { Field, Select, TextInput } from '../../../components/ui/field';
 import { CardSkeleton } from '../../../components/ui/skeleton';
+import { agoEpoch, num } from '../../../lib/format';
+import type { CaptureTier, FootprintPost, PlaybookCreate, TargetKind, WatchState } from '../../../types/api';
 
-const COLLECT_PLATFORMS = ['instagram', 'facebook', 'x', 'youtube', 'whatsapp', 'web'];
-
-const ruleSchema = z.object({
-  name: z.string().min(3, 'Name the rule after what it hunts.').max(80),
-  platform: z.enum(COLLECT_PLATFORMS as [string, ...string[]]),
-  query: z.string().min(2, 'A rule needs something to search for.'),
-  cadence_minutes: z.coerce.number().int().min(5, 'Five minutes is the fastest lane the collectors hold.').max(1440),
-  enabled: z.boolean(),
-});
-
-type RuleForm = z.input<typeof ruleSchema>;
-
-const EMPTY_RULE: RuleForm = { name: '', platform: 'instagram', query: '', cadence_minutes: 45, enabled: true };
+type Tab = 'captured' | 'rules' | 'targets';
 
 export default function SignalsPage() {
   const { can } = usePermission();
-  const [draft, setDraft] = useState<RuleForm>(EMPTY_RULE);
-  const [editing, setEditing] = useState<SignalRule | null>(null);
-  const [open, setOpen] = useState(false);
-  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const { run, pending } = useRunner();
+  const [tab, setTab] = useState<Tab>('captured');
 
-  const rules = useQuery({ queryKey: ['signals', 'rules'], queryFn: () => api.signals.list(), staleTime: 15_000 });
-  const feed = useQuery({
-    queryKey: ['signals', 'feed'],
-    queryFn: () => api.signals.feed({ hours: 24, limit: 60 }),
-    staleTime: 20_000,
-    retry: (count, error) => !isNotFound(error) && count < 2,
-  });
-  const stream = useKalkiSse();
-  const queryClient = useQueryClient();
-  const lastEvent = useMemo<KalkiStreamEvent | null>(() => {
-    const events = Object.values(stream.last).filter((event): event is KalkiStreamEvent => Boolean(event));
-    return events.length ? events.reduce((a, b) => (b.received_at > a.received_at ? b : a)) : null;
-  }, [stream.last]);
+  const packs = useQuery({ queryKey: ['industry', 'packs'], queryFn: () => api.industry.packs(), staleTime: 60_000 });
+  const [packCode, setPackCode] = useState<string>('');
+  const activePack = packCode || packs.data?.[0]?.code || '';
 
-  const items = rules.data?.items ?? [];
-  const enabledCount = items.filter((rule) => rule.enabled).length;
-  const hits = items.reduce((sum, rule) => sum + (rule.hits_24h ?? 0), 0);
-  const live = useMemo(() => feed.data?.items ?? [], [feed.data]);
-
-  const form = useForm<RuleForm>({
-    resolver: zodResolver(ruleSchema),
-    defaultValues: EMPTY_RULE,
-    values: draft,
+  const playbooks = useQuery({
+    queryKey: ['industry', 'playbooks', activePack],
+    queryFn: () => api.industry.playbooks(activePack),
+    enabled: Boolean(activePack),
+    staleTime: 30_000,
   });
 
-  function openEditor(rule: SignalRule | null) {
-    setEditing(rule);
-    setDraft(
-      rule
-        ? {
-            name: rule.name,
-            platform: COLLECT_PLATFORMS.includes(rule.platform) ? rule.platform : 'web',
-            query: rule.query,
-            cadence_minutes: rule.cadence_minutes,
-            enabled: rule.enabled,
-          }
-        : EMPTY_RULE,
-    );
-    setOpen(true);
-  }
+  const footprints = useQuery({
+    queryKey: ['industry', 'footprints'],
+    queryFn: () => api.industry.footprints({ limit: 100 }),
+    staleTime: 30_000,
+  });
 
-  const columns: ColumnDef<SignalRule>[] = [
-    {
-      id: 'name',
-      accessorKey: 'name',
-      header: 'Rule',
-      cell: ({ row }) => (
-        <div className="min-w-0">
-          <p className="truncate text-parchment">{row.original.name}</p>
-          <p className="truncate text-2xs text-muted" title={row.original.query}>
-            {row.original.query}
-          </p>
-        </div>
-      ),
-    },
-    { id: 'platform', accessorKey: 'platform', header: 'Lane', size: 110 },
-    { id: 'cadence_minutes', accessorKey: 'cadence_minutes', header: 'Every', size: 90, cell: ({ getValue }) => `${num(getValue() as number)} min` },
-    { id: 'hits_24h', accessorKey: 'hits_24h', header: 'Hits 24h', size: 96, cell: ({ getValue }) => num(getValue() as number) },
-    {
-      id: 'last_polled_at',
-      accessorKey: 'last_polled_at',
-      header: 'Last poll',
-      size: 130,
-      cell: ({ getValue }) => <span title={clock(getValue() as string | null)}>{ago(getValue() as string | null)}</span>,
-    },
-    {
-      id: 'enabled',
-      accessorKey: 'enabled',
-      header: 'Collecting',
-      size: 116,
-      cell: ({ row }) => <StatusPill value={row.original.enabled ? 'active' : 'paused'} />,
-    },
-    {
-      id: 'actions',
-      header: 'Actions',
-      size: 240,
-      cell: ({ row }) => (
-        <div className="flex items-center gap-1.5">
-          <Button size="xs" variant="quiet" onClick={() => openEditor(row.original)} disabled={!can('signal.write')}>
-            Edit rule
-          </Button>
-          <ActionButton
-            action="signals.pollNow"
-            variant="quiet"
-            size="xs"
-            body={{ rule_ids: [row.original.rule_id] }}
-            detail={row.original.name}
-            invalidate={[['signals']]}
-          />
-          <ActionButton
-            action="signals.delete"
-            variant="danger"
-            size="xs"
-            params={{ id: row.original.rule_id }}
-            detail={row.original.name}
-            optimistic={() => removeLocally(row.original.rule_id)}
-            invalidate={[['signals']]}
-          />
-        </div>
-      ),
-    },
-  ];
+  const [draft, setDraft] = useState<PlaybookCreate>({
+    pack_code: '',
+    platform: 'google',
+    signal_kind: 'review',
+    selector_text: '',
+    tier_policy: 'auto',
+    weight: 1,
+    poll_interval_minutes: 60,
+    daily_entity_cap: 200,
+  });
 
-  function removeLocally(ruleId: string) {
-    const key = ['signals', 'rules'] as const;
-    const previous = queryClient.getQueryData<typeof rules.data>(key);
-    queryClient.setQueryData(key, (current: typeof rules.data) =>
-      current ? { ...current, items: current.items.filter((rule) => rule.rule_id !== ruleId) } : current,
-    );
-    return () => queryClient.setQueryData(key, previous);
-  }
+  const [target, setTarget] = useState<FootprintPost>({
+    platform: 'instagram',
+    handle: '',
+    target_kind: 'competitor',
+    capture_tier: 't1',
+    watch_state: 'watching',
+    priority: 5,
+  });
 
   return (
     <div className="space-y-4">
       <PageHeader
-        title="Signals"
-        blurb="Each rule is one collector query on one lane. The worker runs it on its cadence and every hit becomes a lead with its evidence attached."
-        meta={
-          <>
-            <span className="kk-num text-2xs text-muted">{num(items.length)} rules</span>
-            <span className="kk-num text-2xs text-muted">{num(enabledCount)} collecting</span>
-            <span className="kk-num text-2xs text-muted">{num(hits)} hits in 24 hours</span>
-            <span className="kk-num text-2xs text-muted">
-              stream {stream.state === 'open' ? 'connected' : stream.state === 'connecting' ? 'connecting' : 'idle'}
-            </span>
-          </>
-        }
+        title="Signals and rules"
+        blurb="What the collector looks for, what it has captured, and which pages it watches to find it."
         actions={
-          <>
-            <ActionButton action="signals.reload" icon={<Radar className="size-3.5" aria-hidden />} invalidate={[['signals']]} />
-            <ActionButton
-              action="signals.pollNow"
-              variant="quiet"
-              body={{ rule_ids: picked.size ? [...picked] : undefined }}
-              detail={picked.size ? `${num(picked.size)} selected` : 'all enabled rules'}
-              invalidate={[['signals']]}
-            />
-            {can('signal.write') ? (
-              <Button icon={<Plus className="size-3.5" aria-hidden />} onClick={() => openEditor(null)}>
-                New rule
-              </Button>
-            ) : null}
-          </>
-        }
-      />
-
-      <KalkiTable
-        rows={items}
-        columns={columns}
-        getId={(rule) => rule.rule_id}
-        label="Signal rules"
-        rowNoun="rules"
-        loading={rules.isPending}
-        total={rules.data?.total ?? items.length}
-        selected={picked}
-        onToggleRow={(id, on) => setPicked((prev) => new Set(on ? [...prev, id] : [...prev].filter((x) => x !== id)))}
-        onToggleAll={(on) => setPicked(on ? new Set(items.map((r) => r.rule_id)) : new Set())}
-        rowSummary={(rule) => rule.name}
-        empty={
-          rules.isError ? (
-            <EmptyState
-              title="Rules could not be loaded"
-              nextStep="Use Reload rules to try again. If it keeps failing, the platform health check on the overview screen shows whether the API lane is down."
-              action={<ActionButton action="signals.reload" invalidate={[['signals']]} />}
-            />
-          ) : (
-            <EmptyState
-              title="No rule hunts this workspace yet"
-              nextStep="Add a keyword, handle or place on one lane. The first poll runs the moment you save it."
-              action={
-                can('signal.write') ? (
-                  <Button
-                    onClick={() => {
-                      openEditor(null);
-                    }}
-                  >
-                    New rule
-                  </Button>
-                ) : null
+          can('signal.poll') ? (
+            <Button
+              variant="primary"
+              size="sm"
+              icon={<Radio className="size-3.5" aria-hidden />}
+              pending={pending}
+              onClick={() =>
+                void run(() => api.signals.pollNow({}), {
+                  pendingTitle: 'Starting a collection pass',
+                  success: 'Collection job queued.',
+                  invalidate: [['signals'], ['industry']],
+                })
               }
-            />
-          )
+            >
+              Run poll now
+            </Button>
+          ) : null
         }
       />
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_22rem]">
-        <Panel
-          title="Signals collected in the last 24 hours"
-          hint="Newest first. Each row is one collector finding, deduped on lane, entity and source."
-          right={<ActionButton action="signals.reload" variant="quiet" size="xs" invalidate={[['signals', 'feed']]} />}
-        >
-          {feed.isPending ? (
-            <CardSkeleton lines={4} />
-          ) : feed.isError && isNotFound(feed.error) ? (
-            <MissingRead what="the collected signal rows" gapId="G12" />
-          ) : live.length === 0 ? (
-            <EmptyState
-              title="Nothing collected in this window"
-              nextStep="Poll a rule now, or widen the window by lowering the cadence. Signals also arrive on their own schedule."
-            />
-          ) : (
-            <ul className="divide-y divide-[var(--color-obsidian-800)]">
-              {live.map((signal) => (
-                <li key={signal.signal_id} className="flex items-start gap-3 py-2.5">
-                  <StatusPill value={signal.kind} />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm text-parchment">
-                      {signal.summary}
-                      {signal.entity ? <span className="text-muted"> · {signal.entity}</span> : null}
-                    </p>
-                    <p className="kk-num truncate text-2xs text-muted">
-                      {signal.platform} · {ago(signal.detected_at)}
-                      {signal.source_url ? ` · ${hostLabel(signal.source_url)}` : ''}
-                    </p>
-                  </div>
-                  <span className="kk-num text-2xs text-gold-300">{num(signal.score)}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </Panel>
-
-        <Panel title="This connection" hint="Events the live stream pushed since you opened the screen.">
-          <dl className="grid grid-cols-2 gap-3">
-            {Object.entries(stream.counts).map(([name, count]) => (
-              <div key={name} className="kk-inset px-3 py-2">
-                <dt className="kk-label">{name.replace(/_/g, ' ')}</dt>
-                <dd className="kk-num text-lg text-parchment">{num(count)}</dd>
-              </div>
-            ))}
-            {Object.values(stream.counts).every((count) => count === 0) ? (
-              <p className="col-span-2 text-2xs text-muted">
-                No event has arrived yet. The stream heartbeats every 15 seconds, so an idle lane still keeps this
-                connection open.
-              </p>
-            ) : null}
-          </dl>
-          {lastEvent ? (
-            <p className="mt-3 text-2xs text-muted">
-              Last event: {lastEvent.name.replace(/_/g, ' ')} at {clock(new Date(lastEvent.received_at).toISOString())}
-            </p>
-          ) : null}
-        </Panel>
+      <div role="tablist" className="flex gap-1 border-b kk-hairline">
+        {(
+          [
+            ['captured', 'Captured signals'],
+            ['rules', 'Rules'],
+            ['targets', 'Watch targets'],
+          ] as [Tab, string][]
+        ).map(([value, label]) => (
+          <button
+            key={value}
+            role="tab"
+            type="button"
+            aria-selected={tab === value}
+            onClick={() => setTab(value)}
+            className={clsx(
+              '-mb-px border-b-2 px-3 py-2 text-sm transition-colors',
+              tab === value ? 'border-gold-500 text-parchment' : 'border-transparent text-muted hover:text-parchment',
+            )}
+          >
+            {label}
+          </button>
+        ))}
       </div>
 
-      <Modal
-        open={open}
-        onOpenChange={setOpen}
-        title={editing ? `Edit rule · ${editing.name}` : 'New rule'}
-        description="The query runs verbatim against the lane's collector. Nothing is sent anywhere by saving a rule."
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setOpen(false)}>
-              Not now
-            </Button>
-            <ActionButton
-              action="signals.save"
-              variant="primary"
-              body={{ ...draft, rule_id: editing?.rule_id }}
-              detail={editing ? editing.name : draft.name || 'new rule'}
-              invalidate={[['signals']]}
-              onDone={() => setOpen(false)}
-            />
-          </>
-        }
-      >
-        <form
-          className="space-y-3"
-          onSubmit={form.handleSubmit((values) => {
-            setDraft(values as RuleForm);
-          })}
-        >
-          <Field label="Rule name" required error={form.formState.errors.name?.message}>
-            {(id) => <TextInput id={id} {...form.register('name')} placeholder="Pune salon offer hunters" />}
-          </Field>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Lane" hint="One lane per rule keeps the cooldown honest.">
-              {(id) => (
-                <Select id={id} {...form.register('platform')}>
-                  {COLLECT_PLATFORMS.map((platform) => (
-                    <option key={platform} value={platform}>
-                      {platform}
+      {tab === 'captured' ? (
+        <Panel title="Captured signals" hint="Newest first, straight from the gateway.">
+          <SignalFeed limit={40} />
+        </Panel>
+      ) : null}
+
+      {tab === 'rules' ? (
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+          <div className="space-y-4">
+            <section className="kk-panel flex flex-wrap items-end gap-3 p-3">
+              <label className="w-60">
+                <span className="kk-label">Industry pack</span>
+                <Select className="mt-1" value={activePack} onChange={(event) => setPackCode(event.target.value)}>
+                  {(packs.data ?? []).map((pack) => (
+                    <option key={pack.id} value={pack.code}>
+                      {pack.label}
                     </option>
                   ))}
                 </Select>
+              </label>
+              <Button
+                variant="outline"
+                size="sm"
+                icon={<RefreshCw className="size-3.5" aria-hidden />}
+                pending={pending}
+                disabled={!activePack}
+                onClick={() =>
+                  void run(() => api.industry.reconcile(activePack || undefined), {
+                    pendingTitle: 'Reconciling rules',
+                    success: 'Rules reconciled against the pack.',
+                    invalidate: [['industry'], ['signals']],
+                  })
+                }
+              >
+                Reconcile rules
+              </Button>
+            </section>
+
+            <Panel title="Playbooks" hint="One row per platform and signal kind the collector runs.">
+              {playbooks.isPending ? (
+                <CardSkeleton lines={4} />
+              ) : (playbooks.data ?? []).length === 0 ? (
+                <p className="text-sm text-muted">This pack has no playbooks yet. Add one on the right.</p>
+              ) : (
+                <ul className="divide-y divide-[var(--color-obsidian-800)]">
+                  {(playbooks.data ?? []).map((playbook) => (
+                    <li key={playbook.id} className="flex flex-wrap items-center gap-3 py-2.5">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm text-parchment">
+                          {playbook.platform} · {playbook.signal_kind}
+                        </p>
+                        <p className="text-2xs text-muted">
+                          every {playbook.poll_interval_minutes} min · cap {num(playbook.daily_entity_cap)}/day · yield 7d{' '}
+                          {num(playbook.yield_7d)} · {agoEpoch(playbook.last_yield_at)}
+                        </p>
+                      </div>
+                      <StatusPill value={playbook.review_state} />
+                      {can('signal.write') ? (
+                        <Button
+                          size="xs"
+                          variant={playbook.enabled ? 'quiet' : 'outline'}
+                          pending={pending}
+                          onClick={() =>
+                            void run(() => api.industry.patchPlaybook(playbook.id, { enabled: !playbook.enabled }), {
+                              pendingTitle: 'Updating the playbook',
+                              success: playbook.enabled ? 'Playbook paused.' : 'Playbook enabled.',
+                              invalidate: [['industry']],
+                            })
+                          }
+                        >
+                          {playbook.enabled ? 'Pause' : 'Enable'}
+                        </Button>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
               )}
-            </Field>
-            <Field label="Cadence (minutes)" required hint="Five minutes is the fastest the workers hold." error={form.formState.errors.cadence_minutes?.message}>
-              {(id) => <TextInput id={id} type="number" min={5} step={5} {...form.register('cadence_minutes')} />}
-            </Field>
+            </Panel>
           </div>
-          <Field label="Query" required hint="Keywords, a handle, a place name — whatever the lane can search." error={form.formState.errors.query?.message}>
-            {(id) => <TextInput id={id} {...form.register('query')} placeholder="salon offer pune" />}
-          </Field>
-          <Toggle
-            checked={draft.enabled}
-            onCheckedChange={(on) => setDraft((prev) => ({ ...prev, enabled: on }))}
-            label="Collect on this cadence"
-          />
-          {editing ? (
-            <p className="text-2xs text-muted">
-              Created {dayMonth(editing.created_at)}. Last polled {ago(editing.last_polled_at)}.
-            </p>
-          ) : null}
-        </form>
-      </Modal>
+
+          <Panel title="Add a playbook" hint="The collector polls this rule on its own interval.">
+            <div className="space-y-3">
+              <Field label="Pack code" required>
+                {(id) => (
+                  <TextInput
+                    id={id}
+                    value={draft.pack_code || activePack}
+                    onChange={(event) => setDraft({ ...draft, pack_code: event.target.value })}
+                    className="kk-num"
+                  />
+                )}
+              </Field>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Platform" required>
+                  {(id) => (
+                    <TextInput id={id} value={draft.platform} onChange={(event) => setDraft({ ...draft, platform: event.target.value })} />
+                  )}
+                </Field>
+                <Field label="Signal kind" required>
+                  {(id) => (
+                    <TextInput
+                      id={id}
+                      value={draft.signal_kind}
+                      onChange={(event) => setDraft({ ...draft, signal_kind: event.target.value })}
+                    />
+                  )}
+                </Field>
+              </div>
+              <Field label="Selector text" hint="What to look for on the page.">
+                {(id) => (
+                  <TextInput
+                    id={id}
+                    value={draft.selector_text ?? ''}
+                    onChange={(event) => setDraft({ ...draft, selector_text: event.target.value })}
+                  />
+                )}
+              </Field>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <Field label="Poll (min)">
+                  {(id) => (
+                    <TextInput
+                      id={id}
+                      type="number"
+                      value={draft.poll_interval_minutes ?? 60}
+                      onChange={(event) => setDraft({ ...draft, poll_interval_minutes: Number(event.target.value) })}
+                      className="kk-num"
+                    />
+                  )}
+                </Field>
+                <Field label="Daily cap">
+                  {(id) => (
+                    <TextInput
+                      id={id}
+                      type="number"
+                      value={draft.daily_entity_cap ?? 200}
+                      onChange={(event) => setDraft({ ...draft, daily_entity_cap: Number(event.target.value) })}
+                      className="kk-num"
+                    />
+                  )}
+                </Field>
+                <Field label="Weight">
+                  {(id) => (
+                    <TextInput
+                      id={id}
+                      type="number"
+                      value={draft.weight ?? 1}
+                      onChange={(event) => setDraft({ ...draft, weight: Number(event.target.value) })}
+                      className="kk-num"
+                    />
+                  )}
+                </Field>
+              </div>
+              <Button
+                variant="primary"
+                size="md"
+                icon={<Plus className="size-3.5" aria-hidden />}
+                pending={pending}
+                disabled={!can('signal.write')}
+                onClick={() =>
+                  void run(() => api.industry.createPlaybook({ ...draft, pack_code: draft.pack_code || activePack }), {
+                    pendingTitle: 'Creating the playbook',
+                    success: 'Playbook created. It starts on the next poll.',
+                    invalidate: [['industry']],
+                  })
+                }
+              >
+                Create playbook
+              </Button>
+            </div>
+          </Panel>
+        </div>
+      ) : null}
+
+      {tab === 'targets' ? (
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+          <Panel title="Watch targets" hint="Pages and profiles the collector visits on a schedule.">
+            {footprints.isPending ? (
+              <CardSkeleton lines={4} />
+            ) : (footprints.data ?? []).length === 0 ? (
+              <p className="text-sm text-muted">No targets yet. Add a handle on the right.</p>
+            ) : (
+              <ul className="divide-y divide-[var(--color-obsidian-800)]">
+                {(footprints.data ?? []).map((footprint) => (
+                  <li key={footprint.id} className="flex flex-wrap items-center gap-3 py-2.5">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm text-parchment">
+                        {footprint.platform} · <span className="kk-num">{footprint.handle}</span>
+                      </p>
+                      <p className="text-2xs text-muted">
+                        {footprint.target_kind} · tier {footprint.capture_tier} · priority {footprint.priority} · captured{' '}
+                        {agoEpoch(footprint.last_captured_at)}
+                        {footprint.consecutive_failures ? ` · ${footprint.consecutive_failures} failures` : ''}
+                      </p>
+                    </div>
+                    <StatusPill value={footprint.watch_state} />
+                    {can('signal.write') ? (
+                      <>
+                        <Button
+                          size="xs"
+                          variant="quiet"
+                          pending={pending}
+                          onClick={() =>
+                            void run(
+                              () =>
+                                api.industry.patchFootprint(footprint.id, {
+                                  watch_state: footprint.watch_state === 'watching' ? 'paused' : 'watching',
+                                }),
+                              {
+                                pendingTitle: 'Updating the target',
+                                success: 'Target updated.',
+                                invalidate: [['industry', 'footprints']],
+                              },
+                            )
+                          }
+                        >
+                          {footprint.watch_state === 'watching' ? 'Pause' : 'Resume'}
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          icon={<Trash2 className="size-3.5" aria-hidden />}
+                          pending={pending}
+                          onClick={() =>
+                            void run(() => api.industry.removeFootprint(footprint.id), {
+                              pendingTitle: 'Removing the target',
+                              success: 'Target removed.',
+                              invalidate: [['industry', 'footprints']],
+                            })
+                          }
+                        >
+                          Remove
+                        </Button>
+                      </>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Panel>
+
+          <Panel title="Add a target" hint="A competitor page, a brand page, a marketplace listing.">
+            <div className="space-y-3">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Platform" required>
+                  {(id) => (
+                    <TextInput id={id} value={target.platform} onChange={(event) => setTarget({ ...target, platform: event.target.value })} />
+                  )}
+                </Field>
+                <Field label="Handle" required>
+                  {(id) => (
+                    <TextInput id={id} value={target.handle} onChange={(event) => setTarget({ ...target, handle: event.target.value })} />
+                  )}
+                </Field>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <Field label="Kind">
+                  {(id) => (
+                    <Select
+                      id={id}
+                      value={target.target_kind ?? 'competitor'}
+                      onChange={(event) => setTarget({ ...target, target_kind: event.target.value as TargetKind })}
+                    >
+                      <option value="competitor">competitor</option>
+                      <option value="brand">brand</option>
+                      <option value="marketplace">marketplace</option>
+                      <option value="channel">channel</option>
+                      <option value="partner">partner</option>
+                    </Select>
+                  )}
+                </Field>
+                <Field label="Tier">
+                  {(id) => (
+                    <Select
+                      id={id}
+                      value={target.capture_tier ?? 't1'}
+                      onChange={(event) => setTarget({ ...target, capture_tier: event.target.value as CaptureTier })}
+                    >
+                      <option value="t0">t0</option>
+                      <option value="t1">t1</option>
+                      <option value="t2">t2</option>
+                      <option value="t3">t3</option>
+                    </Select>
+                  )}
+                </Field>
+                <Field label="State">
+                  {(id) => (
+                    <Select
+                      id={id}
+                      value={target.watch_state ?? 'watching'}
+                      onChange={(event) => setTarget({ ...target, watch_state: event.target.value as WatchState })}
+                    >
+                      <option value="watching">watching</option>
+                      <option value="paused">paused</option>
+                      <option value="blocked">blocked</option>
+                      <option value="archived">archived</option>
+                    </Select>
+                  )}
+                </Field>
+              </div>
+              <Field label="Profile URL">
+                {(id) => (
+                  <TextInput
+                    id={id}
+                    value={target.profile_url ?? ''}
+                    onChange={(event) => setTarget({ ...target, profile_url: event.target.value })}
+                  />
+                )}
+              </Field>
+              <Button
+                variant="primary"
+                size="md"
+                icon={<Plus className="size-3.5" aria-hidden />}
+                pending={pending}
+                disabled={!can('signal.write') || !target.handle}
+                onClick={() =>
+                  void run(() => api.industry.addFootprint(target), {
+                    pendingTitle: 'Adding the target',
+                    success: 'Target added to the watch schedule.',
+                    invalidate: [['industry', 'footprints']],
+                  })
+                }
+              >
+                Add target
+              </Button>
+            </div>
+          </Panel>
+        </div>
+      ) : null}
     </div>
   );
-}
-
-function hostLabel(url: string): string {
-  const host = url.replace(/^https?:\/\//, '').split('/')[0];
-  return host ?? url;
-}
-
-function isNotFound(error: unknown): boolean {
-  return (error as { status?: number; kind?: string } | null)?.status === 404;
 }

@@ -1,44 +1,73 @@
-import type { MapSignalsPayload, 
-  AuditEntry,
+import type {
+  Ack,
   AuthMe,
-  AuthSession,
-  BrowserAuthSession,
+  AuthSessionRow,
   BrowserSessionRow,
-  CompetitorRow,
+  BulkItem,
+  BulkStageOut,
+  CapabilityName,
+  Competitor,
+  ConnectRevoke,
+  ConnectStart,
+  ConnectState,
+  CredentialKind,
   CredentialMeta,
-  CrmEventRow,
-  CrmSyncStatus,
-  DailyCounter,
-  EnrichmentJobRow,
+  CrmChange,
+  CrmChanges,
+  CrmStatus,
+  EnrichStageName,
+  FieldDef,
+  FieldDefPost,
+  Footprint,
+  FootprintMetrics,
+  FootprintPatch,
+  FootprintPost,
+  ImpersonateOut,
   InviteRow,
-  JobAck,
+  JobAccepted,
+  JobRow,
   KalkiErrorBody,
   Lead,
-  LeadDetail,
-  ListViewRow,
-  LoginChallenge,
-  LoginTicket,
+  LeadPatch,
+  LeadSearchOut,
+  LeadSearchQuery,
+  ListRow,
+  LoginOut,
   MapPayload,
+  MapSignalsPayload,
   MemberRow,
   OpsHealth,
   Org,
   OrgBrand,
+  OrgBrandPut,
+  OrgRequestResult,
   OrgRequestRow,
   OrgSettings,
-  Page,
-  Plan,
+  OrgSettingsPut,
+  Pack,
+  PackCreate,
+  PackPatch,
+  Playbook,
+  PlaybookCreate,
+  PlaybookPatch,
+  ReconcileOut,
+  RefreshOut,
   Role,
+  SignalCreate,
   SignalRow,
-  SignalRule,
   TapRow,
+  TapStageRequest,
+  TapStatus,
   TotpEnrollment,
+  VerifyOut,
+  ViewRow,
 } from '../types/api';
 
 /**
  * Always same-origin. The gateway's session cookies are `__Host-` prefixed and `SameSite=Strict`,
  * so a cross-site base URL would authenticate the login response and then drop the cookie on
  * every following request — the failure reads as "it logs me in and then nothing works".
- * next.config.ts rewrites /api/v1/* to the gateway origin, so the browser never leaves this host.
+ * `app/api/v1/[[...path]]/route.ts` proxies to the gateway, so the browser never leaves this host.
  */
 export const API_BASE = '/api/v1';
 
@@ -46,17 +75,22 @@ export const API_BASE = '/api/v1';
 const AUTH_PATHS = new Set([
   '/auth/login',
   '/auth/refresh',
+  '/auth/totp/enroll',
   '/auth/totp/verify',
+  '/auth/password',
   '/auth/password-reset',
   '/auth/verify-email',
+  '/auth/request-access',
 ]);
 
-type Query = Record<string, string | number | boolean | null | undefined>;
+/** Every value is stringified into the query, so a shaped interface is as valid as a record. */
+type Query = object;
 
 // ---------------------------------------------------------------- error taxonomy
 
 export type ErrorKind =
   | 'auth'
+  | 'mfa'
   | 'permission'
   | 'not_found'
   | 'conflict'
@@ -74,38 +108,35 @@ interface TaxonomyEntry {
   retryable: boolean;
 }
 
-/**
- * Code → one readable sentence. §4 fixes the shape, not the vocabulary, so these codes
- * are our reading of it (gap G1). Anything unmapped degrades to `http_<status>` instead
- * of showing a raw snake code to a client.
- */
+/** One sentence per `app.core.errors.ErrorCode`. Anything unmapped degrades to the HTTP status. */
 const TAXONOMY: Record<string, TaxonomyEntry> = {
-  validation_error: { kind: 'validation', plain: 'Some fields need attention.', retryable: false },
+  invalid_body: { kind: 'validation', plain: 'Some fields need attention.', retryable: false },
   unauthenticated: { kind: 'auth', plain: 'Your session ended. Sign in again.', retryable: false },
-  invalid_credentials: {
-    kind: 'auth',
-    plain: 'That email and password combination is not recognised.',
-    retryable: false,
-  },
-  totp_required: { kind: 'auth', plain: 'Enter your six-digit code.', retryable: false },
-  totp_invalid: { kind: 'auth', plain: 'That code is not valid right now.', retryable: true },
-  recovery_code_invalid: { kind: 'auth', plain: 'That recovery code has already been used.', retryable: false },
-  email_unverified: { kind: 'auth', plain: 'Verify your email address to continue.', retryable: false },
+  session_expired: { kind: 'auth', plain: 'Your session expired. Sign in again.', retryable: false },
+  forbidden: { kind: 'permission', plain: 'Your role does not allow this.', retryable: false },
+  origin_not_allowed: { kind: 'permission', plain: 'This request came from an address the console does not trust.', retryable: false },
+  csrf_failed: { kind: 'auth', plain: 'The security token on this page is stale. Reload and try again.', retryable: true },
+  mfa_required: { kind: 'mfa', plain: 'Enter your six-digit code to continue.', retryable: false },
+  mfa_invalid: { kind: 'mfa', plain: 'That code was not accepted.', retryable: true },
+  password_weak: { kind: 'validation', plain: 'That password is not strong enough for this console.', retryable: false },
+  no_active_org: { kind: 'readiness', plain: 'This session is not attached to an organisation yet.', retryable: false },
+  org_pending: { kind: 'readiness', plain: 'This organisation is still waiting for approval.', retryable: false },
+  org_suspended: { kind: 'readiness', plain: 'This organisation is suspended.', retryable: false },
   account_locked: { kind: 'rate_limit', plain: 'Too many attempts on this account.', retryable: true },
   rate_limited: { kind: 'rate_limit', plain: 'Too many requests from this device.', retryable: true },
-  forbidden: { kind: 'permission', plain: 'Your role does not allow this.', retryable: false },
-  capability_denied: { kind: 'permission', plain: 'This action needs a higher seat.', retryable: false },
   not_found: { kind: 'not_found', plain: 'That record is not in your organisation.', retryable: false },
   conflict: { kind: 'conflict', plain: 'This changed while you were editing.', retryable: true },
   idempotency_conflict: { kind: 'conflict', plain: 'That change was already applied.', retryable: false },
-  tap_required: { kind: 'tap', plain: 'This action is waiting for an approval.', retryable: false },
-  tap_expired: { kind: 'tap', plain: 'That approval window closed. Stage it again.', retryable: false },
-  tap_consumed: { kind: 'tap', plain: 'That approval was already used.', retryable: false },
-  send_window_closed: { kind: 'readiness', plain: 'The org send window is closed.', retryable: true },
-  cap_exhausted: { kind: 'readiness', plain: 'The daily cap for this lane is used up.', retryable: true },
-  provisioning: { kind: 'readiness', plain: 'This workspace is still being prepared.', retryable: true },
-  upstream_unavailable: { kind: 'upstream', plain: 'The collection lane is not answering.', retryable: true },
-  internal: { kind: 'unknown', plain: 'The gateway failed this request.', retryable: true },
+  tap_required: { kind: 'tap', plain: 'This action needs an approval before it runs.', retryable: false },
+  capability_invalid: { kind: 'tap', plain: 'That approval is not valid.', retryable: false },
+  capability_expired: { kind: 'tap', plain: 'That approval window closed. Stage it again.', retryable: false },
+  capability_used: { kind: 'tap', plain: 'That approval was already used.', retryable: false },
+  payload_too_large: { kind: 'validation', plain: 'That payload is larger than this console accepts.', retryable: false },
+  unsupported_media_type: { kind: 'validation', plain: 'That file type is not accepted here.', retryable: false },
+  method_not_allowed: { kind: 'validation', plain: 'That action is not available on this route.', retryable: false },
+  service_unavailable: { kind: 'upstream', plain: 'The gateway is not ready yet.', retryable: true },
+  webhook_signature_invalid: { kind: 'permission', plain: 'The webhook signature did not verify.', retryable: false },
+  webhook_replay: { kind: 'conflict', plain: 'That webhook delivery was already applied.', retryable: false },
 };
 
 export class ApiError extends Error {
@@ -117,6 +148,7 @@ export class ApiError extends Error {
   readonly retryAfterSeconds: number | null;
   readonly method: string;
   readonly path: string;
+  readonly details: Record<string, unknown> | null;
 
   constructor(args: {
     code: string;
@@ -126,6 +158,7 @@ export class ApiError extends Error {
     method: string;
     path: string;
     retryAfterSeconds?: number | null;
+    details?: Record<string, unknown> | null;
   }) {
     super(args.message);
     this.name = 'ApiError';
@@ -135,12 +168,13 @@ export class ApiError extends Error {
     this.method = args.method;
     this.path = args.path;
     this.retryAfterSeconds = args.retryAfterSeconds ?? null;
+    this.details = args.details ?? null;
     const entry = TAXONOMY[args.code] ?? fallbackEntry(args.status);
     this.kind = entry.kind;
     this.retryable = entry.retryable;
   }
 
-  /** The sentence a client sees. The request id is the join key into audit_log (§4). */
+  /** The sentence a client sees. The request id is the join key into audit_log. */
   get plain(): string {
     const base = TAXONOMY[this.code]?.plain ?? this.message;
     if (this.kind === 'rate_limit' && this.retryAfterSeconds) return `${base} Try again in ${this.retryAfterSeconds} s.`;
@@ -162,49 +196,19 @@ function fallbackEntry(status: number): TaxonomyEntry {
 
 // ---------------------------------------------------------------- session plumbing
 
-const CSRF_COOKIE = '__Host-kalki_csrf';
-const ACTIVE_ORG_KEY = 'kalki.activeOrg';
-
-let csrfSeed: string | null = null;
-let activeOrg: string | null = null;
-
-if (typeof window !== 'undefined') {
-  activeOrg = window.localStorage.getItem(ACTIVE_ORG_KEY);
-}
-
-function readCookie(name: string): string | null {
-  if (typeof document === 'undefined') return null;
-  for (const part of document.cookie.split(';')) {
-    const [k, ...rest] = part.trim().split('=');
-    if (k === name) return decodeURIComponent(rest.join('='));
-  }
-  return null;
-}
-
 /**
- * Double-submit value for X-Kalki-CSRF. §3 marks __Host-kalki_csrf HttpOnly, and an
- * HttpOnly cookie cannot be read by script — so a browser client can only echo it if
- * the gateway also hands the value over (we use `csrf_token` from GET /auth/me).
- * Cookie first, seed second; gap G2 needs the API builder to pick one.
+ * Double-submit value for X-Kalki-CSRF. Every cookie this gateway sets is HttpOnly, so the
+ * browser cannot read it back — the value only ever arrives in a response body (`csrf` on
+ * /auth/login, /auth/me and /auth/refresh). It is held here and re-sent on every mutation.
  */
+let csrfSeed: string | null = null;
+
 export function csrfToken(): string | null {
-  return readCookie(CSRF_COOKIE) ?? csrfSeed;
+  return csrfSeed;
 }
 
-export function seedCsrfToken(token: string | null): void {
-  csrfSeed = token;
-}
-
-export function getActiveOrg(): string | null {
-  return activeOrg;
-}
-
-export function setActiveOrg(orgId: string | null): void {
-  activeOrg = orgId;
-  if (typeof window !== 'undefined') {
-    if (orgId) window.localStorage.setItem(ACTIVE_ORG_KEY, orgId);
-    else window.localStorage.removeItem(ACTIVE_ORG_KEY);
-  }
+export function seedCsrfToken(token: string | null | undefined): void {
+  csrfSeed = token ? token : null;
 }
 
 type LostListener = (reason: 'expired' | 'revoked') => void;
@@ -255,9 +259,19 @@ function refreshOnce(): Promise<boolean> {
         const res = await fetch(buildUrl('/auth/refresh'), {
           method: 'POST',
           credentials: 'include',
-          headers: csrf ? { 'X-Kalki-CSRF': csrf, 'Idempotency-Key': newIdempotencyKey() } : undefined,
+          headers: {
+            'Content-Type': 'application/json',
+            ...(csrf ? { 'X-Kalki-CSRF': csrf } : {}),
+            'Idempotency-Key': newIdempotencyKey(),
+          },
+          body: '{}',
         });
-        return res.ok;
+        if (!res.ok) return false;
+        // A rotation re-derives the CSRF value from the new access token; without this the
+        // replayed request below would be refused as a cross-origin submission.
+        const rotated = (await res.json()) as RefreshOut;
+        seedCsrfToken(rotated.csrf);
+        return true;
       } catch {
         return false;
       }
@@ -279,7 +293,6 @@ async function send(method: string, path: string, opts: RequestOptions): Promise
     headers['Idempotency-Key'] = opts.idempotencyKey ?? newIdempotencyKey();
     if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
   }
-  if (activeOrg) headers['X-Active-Org'] = activeOrg;
 
   return fetch(buildUrl(path, opts.query), {
     method,
@@ -293,14 +306,16 @@ async function send(method: string, path: string, opts: RequestOptions): Promise
 async function toApiError(res: Response, method: string, path: string): Promise<ApiError> {
   let code = `http_${res.status}`;
   let message = res.statusText || 'The gateway rejected this request.';
+  let details: Record<string, unknown> | null = null;
   try {
     const parsed = (await res.json()) as KalkiErrorBody;
     if (parsed?.error?.code) {
       code = parsed.error.code;
       message = parsed.error.message || message;
+      details = parsed.error.details ?? null;
     }
   } catch {
-    // A non-JSON body comes from Caddy or a proxy timeout, not from the gateway.
+    // A non-JSON body comes from a proxy timeout, not from the gateway.
   }
   const retryHeader = Number.parseInt(res.headers.get('Retry-After') ?? '', 10);
   return new ApiError({
@@ -311,10 +326,11 @@ async function toApiError(res: Response, method: string, path: string): Promise<
     method,
     path,
     retryAfterSeconds: Number.isFinite(retryHeader) ? retryHeader : null,
+    details,
   });
 }
 
-/** §4 — 401 refreshes once and replays once; a second 401 ends the session. */
+/** A 401 refreshes once and replays once; a second 401 ends the session. */
 export async function request<T>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
   let res: Response;
   try {
@@ -357,182 +373,146 @@ export async function request<T>(method: string, path: string, opts: RequestOpti
   }
 }
 
-// ---------------------------------------------------------------- endpoint map (§5)
-
-export type LeadSearchQuery = {
-  q?: string;
-  crm_stage?: string;
-  entity_role?: string;
-  platform?: string;
-  pin_code?: string;
-  state?: string;
-  min_score?: number;
-  enrichment_stage?: number;
-  view_id?: string;
-  limit?: number;
-  cursor?: string;
-  sort?: string;
-  dir?: 'asc' | 'desc';
-}
+// ---------------------------------------------------------------- endpoint map
 
 export const api = {
   auth: {
-    login: (body: { email: string; password: string }) =>
-      request<LoginTicket | LoginChallenge>('POST', '/auth/login', { body }),
-    totpVerify: (body: { code: string; challenge_token?: string; recovery_code?: string }) =>
-      request<LoginChallenge>('POST', '/auth/totp/verify', { body }),
-    totpEnroll: () => request<TotpEnrollment>('POST', '/auth/totp/enroll', { body: {} }),
+    login: (body: { identifier: string; password: string; totp?: string; recovery?: string; org?: string }) =>
+      request<LoginOut>('POST', '/auth/login', { body }),
+    /** Rotates the session; `org` re-binds it to another membership, which is the only org switch. */
+    refresh: (body: { org?: string } = {}) => request<RefreshOut>('POST', '/auth/refresh', { body }),
     me: () => request<AuthMe>('GET', '/auth/me'),
-    refresh: () => request<AuthSession>('POST', '/auth/refresh', { body: {} }),
-    logout: () => request<null>('POST', '/auth/logout', { body: {} }),
+    logout: () => request<Ack>('POST', '/auth/logout', { body: {} }),
+    totpEnroll: (body: { password: string }) => request<TotpEnrollment>('POST', '/auth/totp/enroll', { body }),
+    totpVerify: (body: { code: string; recovery?: string }) =>
+      request<Ack>('POST', '/auth/totp/verify', { body }),
+    changePassword: (body: { current: string; new: string }) => request<Ack>('POST', '/auth/password', { body }),
+    sessions: () => request<AuthSessionRow[]>('GET', '/auth/sessions'),
+    revokeSession: (jti: string) => request<Ack>('DELETE', `/auth/sessions/${encodeURIComponent(jti)}`),
     requestAccess: (body: {
-      org_name: string;
-      domain: string;
-      full_name: string;
       email: string;
+      org_name: string;
+      display_name: string;
+      password: string;
       note: string;
-    }) => request<{ request_id: string; status: string }>('POST', '/auth/request-access', { body }),
-    verifyEmail: (body: { token?: string; resend?: boolean }) =>
-      request<{ status: string }>('POST', '/auth/verify-email', { body }),
-    /** Gap G11 — a self-serve status read for /auth/request-access is not in §5. */
-    requestStatus: (query: { request_id?: string; email?: string }) =>
-      request<{ status: string; decided_at?: string | null; reviewer_note?: string }>('GET', '/auth/request-status', {
-        query,
-      }),
+    }) => request<OrgRequestResult>('POST', '/auth/request-access', { body }),
+    verifyEmail: (body: { token: string }) => request<Ack>('POST', '/auth/verify-email', { body }),
     passwordReset: (body: { email?: string; token?: string; new_password?: string }) =>
-      request<{ status: string; expires_at?: string }>('POST', '/auth/password-reset', { body }),
-    sessions: () => request<Page<BrowserAuthSession>>('GET', '/auth/sessions'),
-    revokeSession: (jti: string) => request<null>('DELETE', `/auth/sessions/${encodeURIComponent(jti)}`),
+      request<Ack>('POST', '/auth/password-reset', { body }),
   },
 
   leads: {
     search: (query: LeadSearchQuery, signal?: AbortSignal) =>
-      request<Page<Lead>>('GET', '/leads/search', { query, signal }),
-    get: (id: string) => request<LeadDetail>('GET', `/leads/${encodeURIComponent(id)}`),
-    patch: (id: string, body: Partial<Lead>) =>
-      request<Lead>('PATCH', `/leads/${encodeURIComponent(id)}`, { body }),
-    bulkStage: (body: { entity_ids: string[]; crm_stage: string }) =>
-      request<{ updated: number; entity_ids: string[] }>('POST', '/leads/bulk-stage', { body }),
-    markCompetitor: (id: string, body: { reason?: string }) =>
-      request<{ entity_id: string; entity_role: 'competitor' }>('POST', `/leads/${encodeURIComponent(id)}/mark-competitor`, { body }),
-    exportCsv: (query: LeadSearchQuery) =>
+      request<LeadSearchOut>('GET', '/leads/search', { query, signal }),
+    get: (id: string) => request<Lead>('GET', `/leads/${encodeURIComponent(id)}`),
+    patch: (id: string, body: LeadPatch) => request<Lead>('PATCH', `/leads/${encodeURIComponent(id)}`, { body }),
+    bulkStage: (body: { items: BulkItem[]; list_id?: string }) =>
+      request<BulkStageOut>('POST', '/leads/bulk-stage', { body }),
+    suppress: (id: string, body: { reason: string; undo?: boolean; restore_role?: string }) =>
+      request<Lead>('POST', `/leads/${encodeURIComponent(id)}/suppress`, { body }),
+    markCompetitor: (id: string, body: { reason?: string; watch?: boolean }) =>
+      request<Lead>('POST', `/leads/${encodeURIComponent(id)}/mark-competitor`, { body }),
+    verify: (body: { ids: string[]; channels?: ('phone' | 'email')[] }) =>
+      request<VerifyOut>('POST', '/leads/verify', { body }),
+    exportCsv: (query: { fmt?: 'csv' | 'jsonl'; limit?: number; entity_role?: string }) =>
       request<string>('GET', '/leads/export', { query, accept: 'text/csv' }),
-    verify: (body: { entity_ids: string[] }) => request<JobAck>('POST', '/leads/verify', { body }),
   },
 
   enrich: {
-    one: (id: string) => request<JobAck>('POST', `/enrich/${encodeURIComponent(id)}`, { body: {} }),
-    bulk: (body: { entity_ids: string[] }) => request<JobAck>('POST', '/enrich/bulk', { body }),
-    /** Gap G4 — §6 has enrichment_jobs, §5 exposes no read for it. */
-    jobs: (query?: { status?: string; limit?: number }) =>
-      request<Page<EnrichmentJobRow>>('GET', '/enrich/jobs', { query }),
+    one: (id: string, body: { stages?: EnrichStageName[] } = {}) =>
+      request<JobAccepted>('POST', `/enrich/${encodeURIComponent(id)}`, { body }),
+    bulk: (body: { ids: string[]; stages?: EnrichStageName[]; require_tap?: boolean }) =>
+      request<JobAccepted>('POST', '/enrich/bulk', { body }),
   },
 
   signals: {
-    list: () => request<Page<SignalRule>>('GET', '/signals'),
-    create: (body: { name: string; platform: string; query: string; cadence_minutes: number; enabled: boolean }) =>
-      request<SignalRule>('POST', '/signals', { body }),
-    remove: (id: string) => request<null>('DELETE', `/signals/${encodeURIComponent(id)}`),
-    pollNow: (body: { rule_ids?: string[] }) => request<JobAck>('POST', '/signals/poll-now', { body }),
-    /**
-     * Gap G12 — §5 gives `/signals` only as the rule CRUD set, so the collected signal rows
-     * (`osint_signals`, §6) have no read path. The signals feed falls back to SSE `new_consumer`
-     * plus stream-less rule counters until the API builder names this route.
-     */
-    feed: (query?: { hours?: number; limit?: number }) => request<Page<SignalRow>>('GET', '/signals/feed', { query }),
+    list: (query?: { platform?: string; entity_id?: string; limit?: number; offset?: number }) =>
+      request<SignalRow[]>('GET', '/signals', { query }),
+    create: (body: SignalCreate) => request<SignalRow>('POST', '/signals', { body }),
+    remove: (id: string) => request<{ ok: boolean }>('DELETE', `/signals/${encodeURIComponent(id)}`),
+    pollNow: (body: { rule_id?: string; platform?: string; limit?: number } = {}) =>
+      request<JobAccepted>('POST', '/signals/poll-now', { body }),
   },
 
   competitors: {
-    list: () => request<Page<CompetitorRow>>('GET', '/competitors'),
-    add: (body: { name: string; domain?: string; platform: string; reason: string }) =>
-      request<{ watch_id: string }>('POST', '/competitors', { body }),
-    remove: (id: string) => request<null>('DELETE', `/competitors/${encodeURIComponent(id)}`),
+    list: () => request<Competitor[]>('GET', '/competitors'),
+    add: (body: { name: string; domain?: string; handle?: string; watch_reason?: string }) =>
+      request<Competitor>('POST', '/competitors', { body }),
+    remove: (id: string) => request<{ ok: boolean }>('DELETE', `/competitors/${encodeURIComponent(id)}`),
   },
 
   lists: {
-    list: () => request<Page<ListViewRow>>('GET', '/lists'),
-    create: (body: { name: string; entity_ids?: string[]; filters?: Record<string, unknown> }) =>
-      request<ListViewRow>('POST', '/lists', { body }),
+    list: () => request<ListRow[]>('GET', '/lists'),
+    create: (body: { name: string; kind?: 'segment' | 'suppression' | 'campaign' }) =>
+      request<ListRow>('POST', '/lists', { body }),
   },
 
   views: {
-    list: () => request<Page<ListViewRow>>('GET', '/views'),
-    create: (body: { name: string; columns: string[]; filters?: Record<string, unknown> }) =>
-      request<ListViewRow>('POST', '/views', { body }),
+    list: (kind?: 'table' | 'map' | 'board') => request<ViewRow[]>('GET', '/views', { query: { kind } }),
+    create: (body: {
+      name: string;
+      columns: string[];
+      filters?: Record<string, string>;
+      kind?: 'table' | 'map' | 'board';
+    }) => request<ViewRow>('POST', '/views', { body }),
   },
 
   sessions: {
-    /**
-     * Gap G13 — §5 lists three POSTs under /sessions and no read, but the sessions screen must
-     * enumerate `browser_sessions` (§6). The console treats a 404 here as "read not built yet".
-     */
-    list: () => request<Page<BrowserSessionRow>>('GET', '/sessions'),
-    verify: (body: { session_id: string }) => request<{ state: string }>('POST', '/sessions/verify', { body }),
-    novncStart: (body: { session_id: string }) =>
-      request<{ url: string; expires_at: string }>('POST', '/sessions/novnc-start', { body }),
-    pause: (id: string) =>
-      request<{ state: 'paused' }>('POST', `/sessions/${encodeURIComponent(id)}/pause`, { body: {} }),
+    list: () => request<BrowserSessionRow[]>('GET', '/sessions/browser'),
+    verify: (body: { session_id: string; challenge: string }) =>
+      request<JobAccepted>('POST', '/sessions/verify', { body }),
+    novncStart: (body: { session_id: string; reason: string; minutes?: number }) =>
+      request<JobAccepted>('POST', '/sessions/novnc-start', { body }),
+    pause: (id: string) => request<JobAccepted>('POST', `/sessions/${encodeURIComponent(id)}/pause`, { body: {} }),
   },
 
   crm: {
-    sync: (body?: { entity_ids?: string[] }) => request<JobAck>('POST', '/crm/sync', { body: body ?? {} }),
-    reconcile: () => request<JobAck>('POST', '/crm/reconcile', { body: {} }),
-    webhookTest: (body: { event: string; entity_id?: string }) =>
-      request<{ delivered: boolean; status: number }>('POST', '/webhooks/espocrm', { body }),
-    /** Gap G5 — the screen needs a read; §5 lists three POSTs and no GET. */
-    status: () => request<CrmSyncStatus>('GET', '/crm/status'),
-    /**
-     * Gap G14 — the mirror ledger (`crm_mirror`, §6) has no §5 read. `events` inside /crm/status is
-     * the fallback the screen uses first, so this call only runs when the status payload omits them.
-     */
-    events: (query?: { limit?: number; state?: string }) => request<Page<CrmEventRow>>('GET', '/crm/events', { query }),
+    status: () => request<CrmStatus>('GET', '/crm/status'),
+    changes: (query: { since: number; limit?: number }) => request<CrmChanges>('GET', '/crm/changes', { query }),
+    sync: (body: { since?: number; limit?: number } = {}) => request<JobAccepted>('POST', '/crm/sync', { body }),
+    reconcile: (body: { scope?: 'all' | 'leads' | 'mirror'; dry_run?: boolean } = {}) =>
+      request<JobAccepted>('POST', '/crm/reconcile', { body }),
   },
 
   taps: {
-    list: () => request<Page<TapRow>>('GET', '/taps'),
-    /** §8.1 documents the stage step; §5 lists only the two consume routes. */
-    stage: (body: { action: string; path: string; body: Record<string, unknown> }) =>
-      request<{ tap_id: string; expires_at: string; body_sha256: string }>('POST', '/taps', { body }),
-    approve: (id: string) =>
-      request<{ tap_id: string; executed: boolean }>('POST', `/taps/${encodeURIComponent(id)}/approve`, { body: {} }),
-    reject: (id: string) =>
-      request<{ tap_id: string; status: 'rejected' }>('POST', `/taps/${encodeURIComponent(id)}/reject`, { body: {} }),
+    list: (limit = 50, status?: TapStatus) => request<TapRow[]>('GET', '/taps', { query: { limit, status } }),
+    stage: (body: TapStageRequest) => request<TapRow>('POST', '/taps', { body }),
+    approve: (id: string, body: { reason?: string } = {}) =>
+      request<TapRow>('POST', `/taps/${encodeURIComponent(id)}/approve`, { body }),
+    reject: (id: string, body: { reason?: string } = {}) =>
+      request<TapRow>('POST', `/taps/${encodeURIComponent(id)}/reject`, { body }),
   },
 
   org: {
     settings: () => request<OrgSettings>('GET', '/org/settings'),
-    saveSettings: (body: OrgSettings) => request<OrgSettings>('PUT', '/org/settings', { body }),
+    saveSettings: (body: OrgSettingsPut) => request<OrgSettings>('PUT', '/org/settings', { body }),
     brand: () => request<OrgBrand>('GET', '/org/brand'),
-    saveBrand: (body: OrgBrand) => request<OrgBrand>('PUT', '/org/brand', { body }),
-    credentials: () => request<{ items: CredentialMeta[] }>('GET', '/org/credentials'),
-    saveCredential: (body: { provider: string; value: string }) =>
-      request<{ provider: string; set: boolean }>('POST', '/org/credentials', { body }),
-    deleteCredential: (provider: string) =>
-      request<null>('DELETE', '/org/credentials', { body: { provider } }),
-    members: () => request<Page<MemberRow>>('GET', '/org/members'),
-    invite: (body: { email: string; role: Role }) => request<{ invite_id: string }>('POST', '/org/invites', { body }),
-    invites: () => request<Page<InviteRow>>('GET', '/org/invites'),
+    saveBrand: (body: OrgBrandPut) => request<OrgBrand>('PUT', '/org/brand', { body }),
+    credentials: () => request<CredentialMeta[]>('GET', '/org/credentials'),
+    saveCredential: (body: { label: string; kind: CredentialKind; secret: string }) =>
+      request<CredentialMeta>('POST', '/org/credentials', { body }),
+    deleteCredential: (id: string) =>
+      request<{ ok: boolean }>('DELETE', `/org/credentials/${encodeURIComponent(id)}`),
+    members: () => request<MemberRow[]>('GET', '/org/members'),
+    invite: (body: { email: string; role: Exclude<Role, 'platform_admin'>; days?: number }) =>
+      request<InviteRow>('POST', '/org/invites', { body }),
   },
 
   platform: {
-    orgs: () => request<Page<Org>>('GET', '/orgs'),
-    approveOrg: (id: string) => request<Org>('POST', `/orgs/${encodeURIComponent(id)}/approve`, { body: {} }),
-    suspendOrg: (id: string) => request<Org>('POST', `/orgs/${encodeURIComponent(id)}/suspend`, { body: {} }),
-    impersonate: (id: string) =>
-      request<{ child_session_jti?: string; redirect_to?: string }>('POST', `/orgs/${encodeURIComponent(id)}/impersonate`, { body: {} }),
+    orgs: () => request<Org[]>('GET', '/orgs'),
+    requests: (status = 'pending') => request<OrgRequestRow[]>('GET', '/orgs/requests', { query: { status } }),
+    approveOrg: (id: string, body: { plan_id?: string } = {}) =>
+      request<Org>('POST', `/orgs/${encodeURIComponent(id)}/approve`, { body }),
+    suspendOrg: (id: string, body: { reason?: string } = {}) =>
+      request<Org>('POST', `/orgs/${encodeURIComponent(id)}/suspend`, { body }),
+    impersonate: (id: string, body: { role?: 'founder' | 'operator' | 'viewer'; reason: string }) =>
+      request<ImpersonateOut>('POST', `/orgs/${encodeURIComponent(id)}/impersonate`, { body }),
     abandonImpersonation: (id: string) =>
-      request<null>('POST', `/orgs/${encodeURIComponent(id)}/abandon-impersonation`, { body: {} }),
-    /** Gap G3 — §6 has org_requests, §5 has no read for pending requests. */
-    requests: () => request<Page<OrgRequestRow>>('GET', '/orgs/requests'),
-    /** Gap G6 — §6 has plans, §5 has no plan read. */
-    plans: () => request<Page<Plan>>('GET', '/plans'),
-    /** Gap G7 — audit reader for two required screens; §6 has audit_log, §5 has no GET. */
-    audit: (query?: { org_id?: string; action?: string; limit?: number }) =>
-      request<Page<AuditEntry>>('GET', '/audit', { query }),
+      request<{ ok: boolean }>('POST', `/orgs/${encodeURIComponent(id)}/abandon-impersonation`, { body: {} }),
   },
 
   map: {
-    india: (query?: { window_minutes?: number }) => request<MapPayload>('GET', '/map/india', { query }),
+    india: (query?: { pin?: string; q?: string; limit?: number }) => request<MapPayload>('GET', '/map/india', { query }),
     signals: (query?: {
       platform?: string;
       signal_type?: 'comment' | 'review' | 'hiring';
@@ -545,13 +525,58 @@ export const api = {
 
   ops: {
     health: () => request<OpsHealth>('GET', '/ops/health'),
-    canaryProbe: () => request<JobAck>('POST', '/ops/canary-probe', { body: {} }),
-    splinkRun: () => request<JobAck>('POST', '/ops/splink-run', { body: {} }),
-    /** Gap G8 — the overview funnel reads daily_counters (§6) with no §5 path. */
-    counters: (query?: { days?: number }) => request<{ items: DailyCounter[] }>('GET', '/ops/counters', { query }),
+  },
+
+  jobs: {
+    get: (jobId: string) => request<JobRow>('GET', `/jobs/${encodeURIComponent(jobId)}`),
+  },
+
+  industry: {
+    packs: () => request<Pack[]>('GET', '/org/packs'),
+    createPack: (body: PackCreate) => request<Pack>('POST', '/org/packs', { body }),
+    patchPack: (body: PackPatch) => request<Pack>('PATCH', '/org/packs', { body }),
+    playbooks: (packCode: string) =>
+      request<Playbook[]>('GET', `/org/packs/${encodeURIComponent(packCode)}/playbooks`),
+    createPlaybook: (body: PlaybookCreate) => request<Playbook>('POST', '/org/playbooks', { body }),
+    patchPlaybook: (id: string, body: PlaybookPatch) =>
+      request<Playbook>('PATCH', `/org/playbooks/${encodeURIComponent(id)}`, { body }),
+    reconcile: (packCode?: string) =>
+      request<ReconcileOut>('POST', '/org/playbooks/reconcile', { body: {}, query: { pack_code: packCode } }),
+    fields: () => request<FieldDef[]>('GET', '/org/fields'),
+    saveFields: (body: { fields: FieldDefPost[]; prune_missing?: boolean }) =>
+      request<FieldDef[]>('PUT', '/org/fields', { body }),
+    footprints: (query?: { platform?: string; watch_state?: string; target_kind?: string; limit?: number }) =>
+      request<Footprint[]>('GET', '/footprints', { query }),
+    addFootprint: (body: FootprintPost) => request<Footprint>('POST', '/footprints', { body }),
+    patchFootprint: (id: string, body: FootprintPatch) =>
+      request<Footprint>('PATCH', `/footprints/${encodeURIComponent(id)}`, { body }),
+    removeFootprint: (id: string) => request<{ ok: boolean }>('DELETE', `/footprints/${encodeURIComponent(id)}`),
+    metrics: (id: string, days = 30) =>
+      request<FootprintMetrics>('GET', `/footprints/${encodeURIComponent(id)}/metrics`, { query: { days } }),
+  },
+
+  connect: {
+    state: () => request<ConnectState>('GET', '/connect'),
+    /** `redirectAfter` must be a path on this origin — the gateway refuses anything else. */
+    start: (capability: CapabilityName, redirectAfter = '/connect') =>
+      request<ConnectStart>('POST', `/connect/${encodeURIComponent(capability)}/start`, {
+        body: {},
+        query: { redirect_after: redirectAfter },
+      }),
+    revoke: (capability: CapabilityName) =>
+      request<ConnectRevoke>('DELETE', `/connect/${encodeURIComponent(capability)}`),
   },
 
   streamUrl: () => `${API_BASE}/stream`,
+  mapStreamUrl: (query?: { platform?: string; signal_type?: string; min_score?: number }) => {
+    const params = new URLSearchParams();
+    if (query?.platform) params.set('platform', query.platform);
+    if (query?.signal_type) params.set('signal_type', query.signal_type);
+    if (query?.min_score) params.set('min_score', String(query.min_score));
+    const qs = params.toString();
+    return qs ? `${API_BASE}/stream/map?${qs}` : `${API_BASE}/stream/map`;
+  },
 };
 
 export type ApiClient = typeof api;
+export type { CrmChange };

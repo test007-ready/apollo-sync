@@ -10,7 +10,10 @@ export function useSession() {
 
 /**
  * The single gate for every control. A `false` here must correspond to a 403 at the gateway;
- * the table lives in lib/permissions.ts and tests/permissions.test.tsx holds them together.
+ * the table lives in lib/permissions.ts.
+ *
+ * Control-plane authority is `control_role`, not the tenant role: a platform admin has no tenant
+ * capabilities until they open a client view, and inside one they must not reach the fleet.
  */
 export function usePermission() {
   const { role, impersonating, isPlatformAdmin } = useSession();
@@ -20,10 +23,16 @@ export function usePermission() {
     role: effective,
     isPlatformAdmin,
     can: (capability: Capability) => {
-      if (impersonating && capability === 'platform.admin') return false;
+      if (capability === 'platform.admin') return isPlatformAdmin && !impersonating;
       return can(effective, capability);
     },
-    reason: (capability: Capability) => deniedBecause(effective, capability),
+    reason: (capability: Capability) => {
+      if (capability === 'platform.admin') {
+        return isPlatformAdmin ? '' : 'Only platform administrators can do this.';
+      }
+      if (!effective && isPlatformAdmin) return 'Open a client view to act inside a workspace.';
+      return deniedBecause(effective, capability);
+    },
   };
 }
 

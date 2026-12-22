@@ -1,230 +1,188 @@
 'use client';
 
-import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
-import { ArrowUpRight, CircleDashed, ShieldCheck, Zap } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
+import { ArrowUpRight, Radio, ShieldCheck } from 'lucide-react';
 import { api } from '../../lib/api';
-import { ago, clock, num } from '../../lib/format';
-import { useKalkiSse } from '../../hooks/use-kalki-sse';
 import { usePermission, useSession } from '../../hooks/use-permission';
-import { ActionButton } from '../../components/action-button';
+import { useRunner } from '../../hooks/use-runner';
+import { useKalkiSse } from '../../hooks/use-kalki-sse';
+import { Odometer } from '../../components/odometer';
 import { PageHeader, Panel } from '../../components/page-header';
-import { EmptyState, MissingRead } from '../../components/empty-state';
-import { StatusPill, statusFor } from '../../components/status-pill';
+import { SignalFeed } from '../../components/signal-feed';
+import { StatusPill } from '../../components/status-pill';
+import { Button } from '../../components/ui/button';
 import { CardSkeleton } from '../../components/ui/skeleton';
-import { clsx } from 'clsx';
-
-const FUNNEL = [
-  { key: 'consumers_found', label: 'Found', href: '/leads', note: 'new consumers today' },
-  { key: 'enriched', label: 'Enriched', href: '/leads', note: 'firmographics attached' },
-  { key: 'verified', label: 'Verified', href: '/leads', note: 'contact route confirmed' },
-  { key: 'taps_approved', label: 'Approved', href: '/taps', note: 'tapped by a human' },
-  { key: 'sent', label: 'Sent', href: '/crm-sync', note: 'actually left the platform' },
-] as const;
+import { num } from '../../lib/format';
 
 export default function OverviewPage() {
-  const { brand, me } = useSession();
+  const { me } = useSession();
   const { can } = usePermission();
-  const { counts, state } = useKalkiSse({ enabled: true });
+  const { run, pending } = useRunner();
+  const { state } = useKalkiSse({ enabled: true, notify: false });
 
-  const counters = useQuery({
-    queryKey: ['ops', 'counters'],
-    queryFn: () => api.ops.counters({ days: 1 }),
-    refetchInterval: 30_000,
+  const health = useQuery({ queryKey: ['ops', 'health'], queryFn: () => api.ops.health(), staleTime: 30_000 });
+  const leads = useQuery({
+    queryKey: ['leads', 'count'],
+    queryFn: () => api.leads.search({ limit: 1 }),
+    staleTime: 30_000,
   });
-  const health = useQuery({ queryKey: ['ops', 'health'], queryFn: () => api.ops.health(), refetchInterval: 60_000 });
-  const taps = useQuery({ queryKey: ['taps'], queryFn: () => api.taps.list(), refetchInterval: 20_000 });
-  const jobs = useQuery({ queryKey: ['enrich', 'jobs'], queryFn: () => api.enrich.jobs({ limit: 8 }) });
+  const consumers = useQuery({
+    queryKey: ['leads', 'count', 'consumer'],
+    queryFn: () => api.leads.search({ limit: 1, entity_role: 'consumer' }),
+    staleTime: 30_000,
+  });
+  const map = useQuery({ queryKey: ['map', 'india'], queryFn: () => api.map.india({ limit: 500 }), staleTime: 60_000 });
+  const taps = useQuery({
+    queryKey: ['taps', 'list'],
+    queryFn: () => api.taps.list(100),
+    staleTime: 15_000,
+    enabled: can('tap.read'),
+  });
 
-  const today = counters.data?.items?.[0];
-  const staged = (taps.data?.items ?? []).filter((tap) => tap.status === 'staged');
-  const running = (jobs.data?.items ?? []).filter((job) => job.status === 'running' || job.status === 'queued');
-  const max = Math.max(1, today?.consumers_found ?? 1);
+  const pendingTaps = (taps.data ?? []).filter((tap) => tap.status === 'pending').length;
 
   return (
     <div className="space-y-5">
       <PageHeader
-        title={`${brand?.org_name ?? me?.org8 ?? 'Your'} workspace`}
-        blurb="What the pipeline did today, what is running now, and what is waiting for your approval."
+        title={me?.org_name ?? 'Workspace'}
+        blurb="Everything the collector found for this workspace, with the evidence attached and the approvals waiting on you."
         meta={
           <>
-            <span className="kk-num text-2xs text-muted">counters {clock(new Date().toISOString())} IST</span>
-            <span className="text-2xs text-muted">
-              live events: {num(counts.new_consumer)} found · {num(counts.job_update)} job updates
-            </span>
-            <span className="text-2xs text-muted">stream {state}</span>
+            <span className="kk-label">stream {state}</span>
+            {health.data ? <StatusPill value={health.data.state} /> : null}
+            {health.data ? <span className="kk-num text-2xs text-faint">build {health.data.version}</span> : null}
           </>
         }
         actions={
           <>
-            <ActionButton action="ops.health" variant="outline" />
-            {can('ops.control') ? <ActionButton action="ops.canary" variant="quiet" icon={<Zap className="size-3.5" />} /> : null}
+            {can('signal.poll') ? (
+              <Button
+                variant="outline"
+                size="sm"
+                icon={<Radio className="size-3.5" aria-hidden />}
+                pending={pending}
+                onClick={() =>
+                  void run(() => api.signals.pollNow({}), {
+                    pendingTitle: 'Starting a collection pass',
+                    success: 'Collection job queued. Watch the stream for progress.',
+                    invalidate: [['signals']],
+                  })
+                }
+              >
+                Run poll now
+              </Button>
+            ) : null}
+            <Link href="/taps">
+              <Button variant="primary" size="sm" icon={<ShieldCheck className="size-3.5" aria-hidden />}>
+                Approvals{pendingTaps ? ` · ${pendingTaps}` : ''}
+              </Button>
+            </Link>
           </>
         }
       />
 
-      <section className="kk-panel overflow-hidden">
-        <div className="flex flex-wrap items-baseline justify-between gap-2 border-b kk-hairline px-4 py-2.5">
-          <h2 className="text-sm font-medium text-parchment">Today’s funnel</h2>
-          <p className="text-2xs text-muted">
-            Nothing reaches “Sent” without a tap. The gap between Approved and Sent is the lane reporting back.
-          </p>
-        </div>
-
-        {counters.isPending ? (
-          <div className="p-4">
-            <CardSkeleton lines={2} />
-          </div>
-        ) : counters.isError || !today ? (
-          <div className="p-4">
-            <MissingRead
-              what="Today’s counters"
-              gapId="G8"
-            />
-          </div>
-        ) : (
-          <ol className="divide-y kk-hairline">
-            {FUNNEL.map((step) => {
-              const value = today[step.key];
-              return (
-                <li key={step.key} className="flex items-center gap-4 px-4 py-3">
-                  <Link
-                    href={step.href}
-                    className="w-24 shrink-0 text-sm text-parchment underline-offset-4 hover:underline"
-                  >
-                    {step.label}
-                  </Link>
-                  <div className="relative h-2.5 min-w-0 flex-1 overflow-hidden rounded-full bg-obsidian-800">
-                    <div
-                      className={clsx(
-                        'h-full rounded-full transition-[width] duration-500',
-                        step.key === 'sent' ? 'bg-verdict-yes' : 'bg-gold-500/85',
-                      )}
-                      style={{ width: `${Math.max(2, (value / max) * 100)}%` }}
-                    />
-                  </div>
-                  <span className="kk-num w-16 shrink-0 text-right text-lg text-parchment">{num(value)}</span>
-                  <span className="hidden w-40 shrink-0 text-2xs text-muted sm:block">{step.note}</span>
-                </li>
-              );
-            })}
-          </ol>
-        )}
+      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <Kpi label="Leads in workspace" value={leads.data?.total ?? 0} hint="Every entity the collector resolved" />
+        <Kpi label="Consumers" value={consumers.data?.total ?? 0} hint="Entity role: consumer" />
+        <Kpi
+          label="Districts with leads"
+          value={map.data?.pins.length ?? 0}
+          hint={map.data ? `${num(map.data.total_leads)} leads mapped` : 'Map payload loading'}
+        />
+        <Kpi label="Approvals waiting" value={pendingTaps} hint="Nothing sends until you tap" tone={pendingTaps ? 'gold' : undefined} />
       </section>
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
         <Panel
-          title="Approvals waiting"
-          hint={staged.length === 0 ? 'No action can leave the platform right now.' : 'Each one expires on its own after 60 seconds.'}
+          title="Latest signals"
+          hint="Straight from the collector, newest first."
           right={
-            <Link href="/taps" className="inline-flex items-center gap-1 text-2xs text-gold-500 hover:text-gold-300">
-              Open approvals <ArrowUpRight className="size-3.5" aria-hidden />
+            <Link href="/signals" className="inline-flex items-center gap-1 text-2xs text-muted hover:text-gold-300">
+              All signals
+              <ArrowUpRight className="size-3" aria-hidden />
             </Link>
           }
         >
-          {taps.isPending ? (
-            <CardSkeleton lines={2} />
-          ) : staged.length === 0 ? (
-            <EmptyState
-              size="sm"
-              icon={<ShieldCheck className="size-5" aria-hidden />}
-              title="Nothing is staged"
-              nextStep="When an operator requests a send, it appears here with the exact body and a 60 second window. Open the leads grid and choose a lead to stage one."
-              action={
-                <Link href="/leads" className="rounded-[var(--radius-md)] border kk-hairline px-3 py-1.5 text-sm hover:bg-obsidian-800">
-                  Go to leads
+          <SignalFeed limit={10} />
+        </Panel>
+
+        <div className="space-y-4">
+          <Panel title="Platform health" hint="Read from the gateway, not cached.">
+            {health.isPending ? (
+              <CardSkeleton lines={3} />
+            ) : health.data ? (
+              <dl className="space-y-2 text-sm">
+                {Object.entries(health.data.checks).map(([name, value]) => (
+                  <div key={name} className="flex items-center justify-between gap-3">
+                    <dt className="text-muted">{name}</dt>
+                    <dd>
+                      <StatusPill value={String(value)} />
+                    </dd>
+                  </div>
+                ))}
+                {Object.entries(health.data.limits).length ? (
+                  <div className="pt-2">
+                    <p className="kk-label">Limits</p>
+                    <ul className="mt-1 space-y-1">
+                      {Object.entries(health.data.limits).map(([name, value]) => (
+                        <li key={name} className="flex items-center justify-between gap-3 text-2xs">
+                          <span className="text-muted">{name}</span>
+                          <span className="kk-num text-parchment-dim">{String(value)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+              </dl>
+            ) : (
+              <p className="text-sm text-muted">Health is not readable right now.</p>
+            )}
+          </Panel>
+
+          <Panel title="Where to go next" hint="The three loops that move revenue.">
+            <ul className="space-y-2 text-sm">
+              <li>
+                <Link href="/leads" className="text-parchment-dim hover:text-gold-300">
+                  Triage the lead matrix →
                 </Link>
-              }
-            />
-          ) : (
-            <ul className="space-y-2">
-              {staged.slice(0, 4).map((tap) => (
-                <li key={tap.tap_id} className="flex items-center justify-between gap-3 border kk-hairline rounded-[var(--radius-md)] bg-obsidian-950/60 px-3 py-2">
-                  <span className="min-w-0">
-                    <span className="block truncate text-sm text-parchment">{tap.action.replace(/_/g, ' ')}</span>
-                    <span className="kk-num block text-2xs text-muted">
-                      {num(tap.recipients)} recipients · expires {clock(tap.expires_at)}
-                    </span>
-                  </span>
-                  <StatusPill value="staged" />
-                </li>
-              ))}
+              </li>
+              <li>
+                <Link href="/map" className="text-parchment-dim hover:text-gold-300">
+                  Watch the live India radar →
+                </Link>
+              </li>
+              <li>
+                <Link href="/signals" className="text-parchment-dim hover:text-gold-300">
+                  Tune what the collector looks for →
+                </Link>
+              </li>
             </ul>
-          )}
-        </Panel>
-
-        <Panel
-          title="Jobs running"
-          hint="Enrichment and verification queue. The memory guard stops a job before it can take the box."
-          right={
-            <Link href="/signals" className="inline-flex items-center gap-1 text-2xs text-gold-500 hover:text-gold-300">
-              Signals <ArrowUpRight className="size-3.5" aria-hidden />
-            </Link>
-          }
-        >
-          {jobs.isPending ? (
-            <CardSkeleton lines={2} />
-          ) : jobs.isError ? (
-            <MissingRead what="Job queue depth" gapId="G4" />
-          ) : running.length === 0 ? (
-            <EmptyState
-              size="sm"
-              icon={<CircleDashed className="size-5" aria-hidden />}
-              title="Queue is empty"
-              nextStep="Start a collection pass from the signals screen, or select leads and choose an enrichment action."
-              action={
-                <div className="flex gap-2">
-                  <ActionButton action="signals.pollNow" />
-                  <Link href="/signals" className="rounded-[var(--radius-md)] border kk-hairline px-3 py-1.5 text-sm hover:bg-obsidian-800">
-                    Manage rules
-                  </Link>
-                </div>
-              }
-            />
-          ) : (
-            <ul className="space-y-2">
-              {running.slice(0, 5).map((job) => (
-                <li key={job.job_id} className="flex items-center justify-between gap-3 text-sm">
-                  <span className="kk-num truncate text-parchment-dim">{job.job_id}</span>
-                  <span className="flex items-center gap-3">
-                    {job.ram_peak_mb ? <span className="kk-num text-2xs text-muted">{num(job.ram_peak_mb)} MB</span> : null}
-                    <StatusPill value={job.status} />
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </Panel>
+          </Panel>
+        </div>
       </div>
-
-      <Panel title="Platform lanes" hint="Collector health for this workspace.">
-        {health.isPending ? (
-          <CardSkeleton lines={2} />
-        ) : health.isError ? (
-          <MissingRead what="Lane health" gapId="G8" />
-        ) : (
-          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-            {[
-              { label: 'Gateway', value: health.data.api },
-              { label: 'Worker', value: health.data.worker },
-              { label: 'Database', value: health.data.db },
-              { label: 'Queue depth', value: String(health.data.queue_depth) },
-            ].map((cell) => (
-              <div key={cell.label} className="border kk-hairline rounded-[var(--radius-md)] bg-obsidian-950/50 px-3 py-2.5">
-                <p className="kk-label">{cell.label}</p>
-                <p className={clsx('mt-1 text-md', statusFor(cell.value).tone === 'bad' ? 'text-verdict-no' : 'text-parchment')}>
-                  {cell.label === 'Queue depth' ? <span className="kk-num">{cell.value}</span> : statusFor(cell.value).label}
-                </p>
-              </div>
-            ))}
-            <p className="kk-num text-2xs text-muted sm:col-span-2 lg:col-span-4">
-              Memory {num(health.data.mem_used_mb)} of {num(health.data.mem_limit_mb)} MB · lanes{' '}
-              {health.data.collector_lanes.map((lane) => `${lane.platform} ${lane.state}`).join(', ')} · updated{' '}
-              {ago(new Date().toISOString())}
-            </p>
-          </div>
-        )}
-      </Panel>
     </div>
+  );
+}
+
+function Kpi({
+  label,
+  value,
+  hint,
+  tone,
+}: {
+  label: string;
+  value: number;
+  hint: string;
+  tone?: 'gold';
+}) {
+  return (
+    <article className="kk-panel p-4">
+      <p className="kk-label">{label}</p>
+      <p className={`mt-1.5 text-3xl ${tone === 'gold' ? 'text-gold-300' : 'text-parchment'}`}>
+        <Odometer value={value} />
+      </p>
+      <p className="mt-1 text-2xs text-muted">{hint}</p>
+    </article>
   );
 }

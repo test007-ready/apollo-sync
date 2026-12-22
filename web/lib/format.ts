@@ -51,6 +51,27 @@ export function ago(iso: string | null | undefined, now = Date.now()): string {
   return `${Math.round(days / 30)} mo ago`;
 }
 
+/** The gateway stamps rows with epoch seconds; some payloads already carry milliseconds. */
+export function epochMs(value: number | null | undefined): number | null {
+  if (value === null || value === undefined || !Number.isFinite(value)) return null;
+  return value > 1e12 ? value : value * 1000;
+}
+
+export function agoEpoch(value: number | null | undefined, now = Date.now()): string {
+  const ms = epochMs(value);
+  return ms === null ? 'never' : ago(new Date(ms).toISOString(), now);
+}
+
+export function clockEpoch(value: number | null | undefined, timeZone = IST): string {
+  const ms = epochMs(value);
+  return ms === null ? '—' : clock(new Date(ms).toISOString(), timeZone);
+}
+
+export function dayMonthEpoch(value: number | null | undefined, timeZone = IST): string {
+  const ms = epochMs(value);
+  return ms === null ? '—' : dayMonth(new Date(ms).toISOString(), timeZone);
+}
+
 /** Countdown copy for the 60 s tap capability. Never a negative number. */
 export function secondsLeft(expiresAt: string | null | undefined, now = Date.now()): number {
   if (!expiresAt) return 0;

@@ -24,7 +24,7 @@ export function useKalkiSse(options: UseKalkiSseOptions = {}) {
     job_update: 0,
     session_alert: 0,
     tap_request: 0,
-    counter_update: 0,
+    signal_dot: 0,
   });
   const handler = useRef(onEvent);
   handler.current = onEvent;

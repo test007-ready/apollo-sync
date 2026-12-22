@@ -3,12 +3,12 @@
 import { useQuery, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { usePathname, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ApiError, api, onSessionLost, seedCsrfToken, setActiveOrg } from '../lib/api';
+import { ApiError, api, onSessionLost, seedCsrfToken } from '../lib/api';
 import { SessionContext } from '../lib/session-context';
 import { pushToast } from '../lib/toast';
 import { BRAND_KEY } from '../hooks/use-org';
 import { ToastHost } from './toast-host';
-import type { AuthMe } from '../types/api';
+import type { AuthMe, Impersonation, Role } from '../types/api';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -39,15 +39,21 @@ function SessionBoundary({ children }: { children: React.ReactNode }) {
   const brandQuery = useQuery({
     queryKey: BRAND_KEY,
     queryFn: () => api.org.brand(),
-    enabled: Boolean(me?.active_org_id),
+    enabled: Boolean(me?.org8),
     staleTime: 5 * 60_000,
+  });
+
+  const sessionsQuery = useQuery({
+    queryKey: ['auth', 'sessions', me?.user_id ?? 'anonymous'],
+    queryFn: () => api.auth.sessions(),
+    enabled: Boolean(me),
+    staleTime: 30_000,
   });
 
   const applyMe = useCallback((next: AuthMe) => {
     setMe(next);
-    seedCsrfToken(next.csrf_token ?? null);
-    // §2: the tenant comes from the session, and X-Active-Org must be one of the memberships.
-    setActiveOrg(next.active_org_id);
+    // Every cookie is HttpOnly, so the double-submit value only ever arrives in a body.
+    seedCsrfToken(next.csrf);
   }, []);
 
   useEffect(() => {
@@ -94,21 +100,46 @@ function SessionBoundary({ children }: { children: React.ReactNode }) {
     }
   }, [router]);
 
+  const switchOrg = useCallback(
+    async (orgId: string) => {
+      const rotated = await api.auth.refresh({ org: orgId });
+      seedCsrfToken(rotated.csrf);
+      queryClient.clear();
+      applyMe(await api.auth.me());
+    },
+    [applyMe],
+  );
+
+  const impersonating = useMemo<Impersonation | null>(() => {
+    const row = sessionsQuery.data?.find((session) => session.current && session.kind === 'impersonation');
+    if (!row) return null;
+    return {
+      org8: row.org8,
+      org_name: me?.org_name ?? null,
+      role: (row.role as Role | null) ?? null,
+      started_at: row.issued_at,
+    };
+  }, [me?.org_name, sessionsQuery.data]);
+
   const value = useMemo(
     () => ({
       me,
       loading: !settled,
-      role: (me?.impersonation?.role ?? me?.role) ?? null,
-      isPlatformAdmin: me?.role === 'platform_admin',
-      impersonating: me?.impersonation ?? null,
+      role: me?.role ?? null,
+      isPlatformAdmin: me?.control_role === 'platform_admin',
+      impersonating,
       brand: brandQuery.data ?? null,
       reload: () => {
-        void api.auth.me().then(applyMe).catch(() => setMe(null));
+        void api.auth
+          .me()
+          .then(applyMe)
+          .catch(() => setMe(null));
       },
       signOut,
       applyMe,
+      switchOrg,
     }),
-    [applyMe, brandQuery.data, me, settled, signOut],
+    [applyMe, brandQuery.data, impersonating, me, settled, signOut, switchOrg],
   );
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
