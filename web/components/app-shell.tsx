@@ -25,8 +25,10 @@ import { clsx } from 'clsx';
 import { api } from '../lib/api';
 import { forgetImpersonatedOrg, recallImpersonatedOrg } from '../lib/impersonation';
 import { useKalkiSse } from '../hooks/use-kalki-sse';
+import { useHotkeys } from '../hooks/use-hotkeys';
 import { usePermission, useSession } from '../hooks/use-permission';
 import { CommandPalette } from './command-palette';
+import { PerfPill } from './perf-pill';
 import { StatusPill } from './status-pill';
 
 const NAV = [
@@ -72,6 +74,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, []);
 
   const items = NAV.filter((item) => can(item.capability));
+
+  // Number keys walk the rail the seat can actually see, so the shortcut never lands on a refused page.
+  useHotkeys(
+    Object.fromEntries(
+      items.slice(0, 9).map((item, index) => [
+        String(index + 1),
+        () => {
+          if (pathname !== item.href) router.push(item.href);
+        },
+      ]),
+    ),
+  );
 
   const leaveClientView = async () => {
     const orgId = recallImpersonatedOrg();
@@ -144,6 +158,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             Search and run
             <kbd className="kk-num rounded border kk-hairline px-1 text-2xs text-faint">⌘K</kbd>
           </button>
+
+          <PerfPill className="hidden sm:inline-flex" />
 
           <span
             title={`Live stream: ${state}`}

@@ -7,8 +7,11 @@ import { api } from '../../lib/api';
 import { usePermission, useSession } from '../../hooks/use-permission';
 import { useRunner } from '../../hooks/use-runner';
 import { useKalkiSse } from '../../hooks/use-kalki-sse';
+import { useHotkeys } from '../../hooks/use-hotkeys';
 import { Odometer } from '../../components/odometer';
 import { PageHeader, Panel } from '../../components/page-header';
+import { SessionHealthTelemetryDeck } from '../../components/telemetry-deck';
+import { SignalArrivalTicker } from '../../components/signal-ticker';
 import { SignalFeed } from '../../components/signal-feed';
 import { StatusPill } from '../../components/status-pill';
 import { Button } from '../../components/ui/button';
@@ -42,6 +45,14 @@ export default function OverviewPage() {
 
   const pendingTaps = (taps.data ?? []).filter((tap) => tap.status === 'pending').length;
 
+  const startPoll = () =>
+    run(() => api.signals.pollNow({}), {
+      pendingTitle: 'Starting a collection pass',
+      success: 'Collection job queued. Watch the stream for progress.',
+      invalidate: [['signals']],
+    });
+  useHotkeys({ r: () => void startPoll() }, can('signal.poll'));
+
   return (
     <div className="space-y-5">
       <PageHeader
@@ -62,15 +73,10 @@ export default function OverviewPage() {
                 size="sm"
                 icon={<Radio className="size-3.5" aria-hidden />}
                 pending={pending}
-                onClick={() =>
-                  void run(() => api.signals.pollNow({}), {
-                    pendingTitle: 'Starting a collection pass',
-                    success: 'Collection job queued. Watch the stream for progress.',
-                    invalidate: [['signals']],
-                  })
-                }
+                onClick={() => void startPoll()}
               >
                 Run poll now
+                <kbd className="kk-num ml-1.5 text-2xs text-faint">R</kbd>
               </Button>
             ) : null}
             <Link href="/taps">
@@ -81,6 +87,8 @@ export default function OverviewPage() {
           </>
         }
       />
+
+      <SessionHealthTelemetryDeck />
 
       <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Kpi label="Leads in workspace" value={leads.data?.total ?? 0} hint="Every entity the collector resolved" />
@@ -108,6 +116,10 @@ export default function OverviewPage() {
         </Panel>
 
         <div className="space-y-4">
+          <Panel title="Arrivals" hint="What this browser has received since it opened.">
+            <SignalArrivalTicker />
+          </Panel>
+
           <Panel title="Platform health" hint="Read from the gateway, not cached.">
             {health.isPending ? (
               <CardSkeleton lines={3} />

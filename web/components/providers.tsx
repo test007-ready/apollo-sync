@@ -7,6 +7,8 @@ import { ApiError, api, onSessionLost, seedCsrfToken } from '../lib/api';
 import { SessionContext } from '../lib/session-context';
 import { pushToast } from '../lib/toast';
 import { BRAND_KEY } from '../hooks/use-org';
+import { usePerfBootstrap } from '../lib/perf';
+import { OrbitalIntroGate } from './orbital-intro';
 import { ToastHost } from './toast-host';
 import type { AuthMe, Impersonation, Role } from '../types/api';
 
@@ -22,9 +24,11 @@ const queryClient = new QueryClient({
 });
 
 export function AppProviders({ children }: { children: React.ReactNode }) {
+  usePerfBootstrap();
   return (
     <QueryClientProvider client={queryClient}>
       <SessionBoundary>{children}</SessionBoundary>
+      <OrbitalIntroGate />
       <ToastHost />
     </QueryClientProvider>
   );

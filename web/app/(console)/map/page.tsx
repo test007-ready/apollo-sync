@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ExternalLink, LocateFixed } from 'lucide-react';
 import { clsx } from 'clsx';
 import { api } from '../../../lib/api';
+import { DotInspector, type InspectorDot } from '../../../components/dot-inspector';
 import { PageHeader } from '../../../components/page-header';
 import { StatusPill } from '../../../components/status-pill';
 import { Button } from '../../../components/ui/button';
@@ -16,13 +17,25 @@ import type { MapSignal } from '../../../types/api';
 const STYLE = 'https://tiles.openfreemap.org/styles/dark';
 const MAX_DOTS = 50;
 
-interface Dot {
-  id: string;
-  lat: number;
-  lng: number;
-  kind: 'comment' | 'review' | 'hiring';
-  label: string;
-  platform: string;
+type Dot = InspectorDot;
+
+/** A dot is the map-facing slice of a signal, carrying just enough evidence for the inspector. */
+function dotOf(item: MapSignal): Dot {
+  return {
+    id: item.signal_id,
+    lat: item.lat,
+    lng: item.lng,
+    kind: (item.signal_type as Dot['kind']) ?? 'comment',
+    label: item.name || item.company || 'signal',
+    platform: item.platform,
+    score: item.score,
+    pin_code: item.pin_code,
+    company: item.company,
+    entity_id: item.entity_id,
+    source_url: item.source_url,
+    summary: item.extracted_summary || item.signal_text,
+    captured_at: item.captured_at,
+  };
 }
 
 export default function SignalMapPage() {
@@ -34,6 +47,7 @@ export default function SignalMapPage() {
   const [minScore, setMinScore] = useState('');
   const [live, setLive] = useState<Dot[]>([]);
   const [selected, setSelected] = useState<MapSignal | null>(null);
+  const [pinned, setPinned] = useState<Dot | null>(null);
   const [mapReady, setMapReady] = useState(false);
 
   const signals = useQuery({
@@ -81,6 +95,10 @@ export default function SignalMapPage() {
           element.className = clsx('kk-live-dot', dot.kind === 'review' && 'kk-live-review', dot.kind === 'hiring' && 'kk-live-hiring');
           element.title = `${dot.label} · ${dot.platform}`;
           element.setAttribute('aria-label', `${dot.label} on ${dot.platform}`);
+          element.onclick = () => {
+            setSelected(null);
+            setPinned(dot);
+          };
           const marker = new maplibre.Marker({ element }).setLngLat([dot.lng, dot.lat]).addTo(instance);
           markers.push(marker);
           if (markers.length > MAX_DOTS) markers.shift()?.remove();
@@ -97,14 +115,7 @@ export default function SignalMapPage() {
   }, []);
 
   const dots = useMemo<Dot[]>(() => {
-    const fromApi = (signals.data?.items ?? []).slice(0, MAX_DOTS).map((item) => ({
-      id: item.signal_id,
-      lat: item.lat,
-      lng: item.lng,
-      kind: (item.signal_type as Dot['kind']) ?? 'comment',
-      label: item.name || item.company || 'signal',
-      platform: item.platform,
-    }));
+    const fromApi = (signals.data?.items ?? []).slice(0, MAX_DOTS).map(dotOf);
     return [...live, ...fromApi].slice(0, MAX_DOTS);
   }, [live, signals.data]);
 
@@ -136,6 +147,11 @@ export default function SignalMapPage() {
               kind: (payload.signal_type as Dot['kind']) ?? 'comment',
               label: String(payload.name ?? payload.signal_text ?? 'new signal'),
               platform: String(payload.platform ?? ''),
+              score: Number.isFinite(Number(payload.score)) ? Number(payload.score) : undefined,
+              pin_code: payload.pin_code == null ? undefined : String(payload.pin_code),
+              company: payload.company == null ? undefined : String(payload.company),
+              source_url: payload.source_url == null ? undefined : String(payload.source_url),
+              summary: String(payload.extracted_summary ?? payload.signal_text ?? ''),
             },
             ...current,
           ].slice(0, MAX_DOTS),
@@ -218,6 +234,7 @@ export default function SignalMapPage() {
               Loading the base map…
             </p>
           ) : null}
+          {pinned ? <DotInspector dot={pinned} onClose={() => setPinned(null)} /> : null}
           <div className="flex flex-wrap items-center gap-3 border-t kk-hairline px-3 py-2 text-2xs text-muted">
             <span className="inline-flex items-center gap-1.5">
               <span className="kk-live-dot" aria-hidden /> comment
@@ -249,6 +266,7 @@ export default function SignalMapPage() {
                     type="button"
                     onClick={() => {
                       setSelected(item);
+                      setPinned(null);
                       mapRef.current?.flyTo({ center: [item.lng, item.lat], zoom: 9 });
                     }}
                     className={clsx(

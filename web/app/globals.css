@@ -268,7 +268,7 @@
 @property --beam-angle { syntax: '<angle>'; initial-value: 0deg; inherits: false; }
 @keyframes kk-beam-spin { to { --beam-angle: 360deg; } }
 .kk-display { font-family: var(--font-display); letter-spacing: -0.03em; }
-.kk-wordmark { font-family: var(--font-display); letter-spacing: 0.18em; text-transform: uppercase; font-weight: 700; }
+.kk-wordmark { font-family: var(--font-kalki-brand), var(--font-display); letter-spacing: 0.18em; text-transform: uppercase; font-weight: 700; }
 .kk-glass { background: rgba(12, 18, 36, 0.78); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
 .kk-beam { position: relative; }
 .kk-beam::before {
@@ -283,3 +283,63 @@
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 }
 @media (prefers-reduced-motion: reduce) { .kk-beam::before { animation: none; } }
+
+/* ---------------------------------------------------------------- Orbital Dawn */
+@keyframes kk-intro-in { from { opacity: 0; transform: scale(.88); } to { opacity: 1; transform: scale(1); } }
+@keyframes kk-corona { 0%,100% { opacity: .55; transform: scale(1); } 50% { opacity: .9; transform: scale(1.06); } }
+@keyframes kk-wordmark-in { from { opacity: 0; letter-spacing: .42em; } to { opacity: 1; letter-spacing: .24em; } }
+
+.kk-intro {
+  position: fixed; inset: 0; z-index: 90; display: grid; place-items: center;
+  background: radial-gradient(circle at 50% 46%, #0C1224 0%, #060A16 46%, #02040A 100%);
+  transition: opacity .4s ease, visibility .4s ease;
+}
+.kk-intro-exit { opacity: 0; visibility: hidden; }
+.kk-intro-globe {
+  position: relative; width: min(64vmin, 520px); height: min(64vmin, 520px);
+  animation: kk-intro-in 1.2s cubic-bezier(.22,.61,.36,1) both;
+}
+.kk-intro-globe::after {
+  content: ''; position: absolute; inset: -12%; border-radius: 50%; pointer-events: none;
+  background: radial-gradient(circle, rgba(245,158,11,.22) 0%, rgba(229,184,75,.08) 42%, transparent 68%);
+  animation: kk-corona 3.2s ease-in-out infinite;
+}
+.kk-intro-brand {
+  position: absolute; bottom: 18%; left: 0; right: 0; display: grid; gap: .35rem; justify-items: center;
+  opacity: 0; transition: opacity .5s ease;
+}
+.kk-intro-brand .kk-wordmark { font-size: clamp(1.1rem, 3.4vw, 1.8rem); }
+.kk-intro-brand .kk-intro-note { font-size: .68rem; letter-spacing: .28em; text-transform: uppercase; color: #475569; }
+.kk-intro-dawn .kk-intro-brand { opacity: 0; }
+.kk-intro-brand-visible .kk-intro-brand,
+.kk-intro-exit .kk-intro-brand { opacity: 1; animation: kk-wordmark-in .6s ease both; }
+.kk-intro-skip {
+  position: absolute; bottom: 6%; left: 0; right: 0; text-align: center;
+  font-size: .68rem; letter-spacing: .2em; text-transform: uppercase; color: #475569;
+}
+
+/* Signal arrivals ride in on three clocks so the list never arrives as one block. */
+@keyframes kk-ticker-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+.kk-ticker-row { animation: kk-ticker-in .45s cubic-bezier(.22,.61,.36,1) both; }
+.kk-ticker-row:nth-child(3n + 1) { animation-duration: .55s; }
+.kk-ticker-row:nth-child(3n + 2) { animation-duration: .62s; }
+.kk-ticker-row:nth-child(3n + 3) { animation-duration: .7s; }
+
+.kk-inspector {
+  position: absolute; z-index: 20; width: min(21rem, calc(100% - 1.5rem));
+  border-radius: var(--radius-lg); border: 1px solid rgba(255,255,255,.07);
+  background: rgba(12,18,36,.92); backdrop-filter: blur(10px);
+  box-shadow: 0 18px 48px rgba(2,4,10,.7), inset 0 1px 0 rgba(255,255,255,.09);
+}
+
+/* Perf tiers: cinema keeps everything, balanced trims the loops, lite pays for function only. */
+[data-perf='balanced'] .kk-beam::before { animation-duration: 9s; }
+[data-perf='balanced'] .kk-intro-globe::after { animation: none; }
+[data-perf='lite'] .kk-grain::after,
+[data-perf='lite'] .kk-intro { display: none; }
+[data-perf='lite'] .kk-beam::before { animation: none; opacity: .35; }
+[data-perf='lite'] .kk-ticker-row { animation: none; }
+[data-perf='lite'] .kk-live-dot { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .kk-intro, .kk-intro-globe, .kk-intro-globe::after, .kk-ticker-row { animation: none; }
+}

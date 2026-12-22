@@ -14,6 +14,7 @@ import { Button } from '../../../components/ui/button';
 import { Field, Select, TextInput } from '../../../components/ui/field';
 import { CardSkeleton } from '../../../components/ui/skeleton';
 import { agoEpoch, num } from '../../../lib/format';
+import { forgetIntroSeen, usePerfTier } from '../../../lib/perf';
 import type { CredentialKind, OrgSettingsPut } from '../../../types/api';
 
 const TABS = [
@@ -365,6 +366,47 @@ function BrandPanel() {
           </Button>
         ) : null}
       </Panel>
+
+      <Panel title="This machine" hint="Motion is a budget, stored on the device — not a server setting.">
+        <div className="flex flex-wrap items-center gap-3">
+          <MotionTierPicker />
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              forgetIntroSeen();
+              window.location.reload();
+            }}
+          >
+            Replay Orbital Dawn
+          </Button>
+        </div>
+        <p className="mt-2 text-2xs text-muted">
+          Lite drops the intro, the grain and the loops. Shift+P cycles the same tiers from anywhere in the console.
+        </p>
+      </Panel>
+    </div>
+  );
+}
+
+function MotionTierPicker() {
+  const { tier, apply } = usePerfTier();
+  return (
+    <div className="flex items-center gap-1 rounded-[var(--radius-md)] border kk-hairline bg-obsidian-900 p-1">
+      {(['cinema', 'balanced', 'lite'] as const).map((option) => (
+        <button
+          key={option}
+          type="button"
+          onClick={() => apply(option)}
+          aria-pressed={tier === option}
+          className={clsx(
+            'rounded-[var(--radius-sm)] px-2.5 py-1 text-2xs transition-colors',
+            tier === option ? 'bg-obsidian-700 text-parchment' : 'text-muted hover:text-parchment',
+          )}
+        >
+          {option}
+        </button>
+      ))}
     </div>
   );
 }

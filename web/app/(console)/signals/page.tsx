@@ -6,6 +6,7 @@ import { clsx } from 'clsx';
 import { Plus, Radio, RefreshCw, Trash2 } from 'lucide-react';
 import { api } from '../../../lib/api';
 import { usePermission } from '../../../hooks/use-permission';
+import { useHotkeys } from '../../../hooks/use-hotkeys';
 import { useRunner } from '../../../hooks/use-runner';
 import { PageHeader, Panel } from '../../../components/page-header';
 import { SignalFeed } from '../../../components/signal-feed';
@@ -60,6 +61,18 @@ export default function SignalsPage() {
     priority: 5,
   });
 
+  const startPoll = () =>
+    run(() => api.signals.pollNow({}), {
+      pendingTitle: 'Starting a collection pass',
+      success: 'Collection job queued.',
+      invalidate: [['signals'], ['industry']],
+    });
+
+  useHotkeys({
+    r: () => void startPoll(),
+    n: () => setTab('rules'),
+  });
+
   return (
     <div className="space-y-4">
       <PageHeader
@@ -72,15 +85,10 @@ export default function SignalsPage() {
               size="sm"
               icon={<Radio className="size-3.5" aria-hidden />}
               pending={pending}
-              onClick={() =>
-                void run(() => api.signals.pollNow({}), {
-                  pendingTitle: 'Starting a collection pass',
-                  success: 'Collection job queued.',
-                  invalidate: [['signals'], ['industry']],
-                })
-              }
+              onClick={() => void startPoll()}
             >
               Run poll now
+              <kbd className="kk-num ml-1.5 text-2xs opacity-70">R</kbd>
             </Button>
           ) : null
         }

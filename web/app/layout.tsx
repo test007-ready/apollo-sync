@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from 'next';
-import { Inter, JetBrains_Mono, Space_Grotesk } from 'next/font/google';
+import { Inter, JetBrains_Mono, Space_Grotesk, Syne } from 'next/font/google';
 import { AppProviders } from '../components/providers';
 import './globals.css';
 
@@ -12,6 +12,13 @@ const sans = Inter({
 const display = Space_Grotesk({
   subsets: ['latin'],
   variable: '--font-kalki-display',
+  display: 'swap',
+});
+
+const brand = Syne({
+  subsets: ['latin'],
+  variable: '--font-kalki-brand',
+  weight: ['600', '700'],
   display: 'swap',
 });
 
@@ -41,7 +48,7 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`${sans.variable} ${mono.variable} ${display.variable}`}>
+    <html lang="en" className={`${sans.variable} ${mono.variable} ${display.variable} ${brand.variable}`}>
       <body className="font-sans text-base antialiased">
         <a
           href="#kalki-main"
